@@ -268,9 +268,8 @@ async def test_aged_profile_converges_and_preserves_history(session):
 async def test_aged_profile_current_and_future_plan_stays_functional(session, monkeypatch):
     """J2: после сходимости план работает: «2 из 3» текущей недели, next — available с Пт (Вт + 3).
 
-    #304 B2: ОБА авторитетных часа зафиксированы на всё время теста — «сегодня» плана
-    (routes_v2._utcnow) и «сейчас» проверки отдыха на старте (live_session._utcnow). Раньше старт шёл по
-    реальным часам: с реальной даты ≥ 2026-10-09 (= available_from) он проходил, и тест краснел."""
+    План, проверка подписки при создании недели и проверка отдыха при старте
+    используют одну дату сценария."""
 
     from app.services import live_session
     from app.web import routes_v2
@@ -278,10 +277,18 @@ async def test_aged_profile_current_and_future_plan_stays_functional(session, mo
 
     aged = await _aged_profile(session)
     fixed_now = datetime(2026, 10, 7, 12, tzinfo=UTC)  # = TODAY, среда недели 4
-    monkeypatch.setattr(routes_v2, "_utcnow", lambda: fixed_now)
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now.astimezone(tz) if tz is not None else fixed_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(routes_v2, "datetime", FixedDatetime)
     monkeypatch.setattr(live_session, "_utcnow", lambda: fixed_now)
-    plan = (await v2_get(session, aged["user"].telegram_id, "/api/v2/plan")).json()["plan"]
-    await v2_post(session, aged["user"].telegram_id, "/api/v2/plan/weeks", {"week_number": 5})
+    read = await v2_get(session, aged["user"].telegram_id, "/api/v2/plan")
+    assert read.status_code == 200, read.text
+    week = await v2_post(session, aged["user"].telegram_id, "/api/v2/plan/weeks", {"week_number": 5})
+    assert week.status_code == 200, week.text
     plan = (await v2_get(session, aged["user"].telegram_id, "/api/v2/plan")).json()["plan"]
     assert plan["today"] == TODAY.isoformat()
     week_id = {w["week_number"]: w["id"] for w in plan["plan_weeks"]}
