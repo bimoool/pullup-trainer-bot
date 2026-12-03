@@ -35,7 +35,12 @@ from app.services.plan_spacing import TooEarlyError
 from app.services.program_access import SubscriptionRequiredError
 from app.web.auth import get_validated_init_data
 from app.web.db import get_session
-from app.web.routes_v2 import _require_user, _resolve_session_titles, _subscription_required
+from app.web.routes_v2 import (
+    _prescription_exercise_names,
+    _require_user,
+    _resolve_session_titles,
+    _subscription_required,
+)
 from app.web.routes_v2_plan import too_early_http_error
 from app.web.schemas_v2 import BlockProgressionResponse, SessionProgressionResponse
 from app.web.schemas_v2_session import (
@@ -71,12 +76,6 @@ def _engine_mismatch() -> HTTPException:
     )
 
 
-def _snapshot_names(detail: SessionDetail) -> list[str | None]:
-    blocks = (detail.prescription_snapshot or {}).get("blocks") or []
-    names = [block.get("exercise_display_name") for block in blocks]
-    return names if len(names) == len(detail.blocks) else [None] * len(detail.blocks)
-
-
 # --- Живая (server-driven) сессия -------------------------------------------------------
 #
 # Раздел 12 docs/plan-and-specs.md буквально называет эти пути "POST
@@ -105,7 +104,7 @@ def _live_session_response_fields(detail: SessionDetail, *, title: str | None = 
     системой при старте, сбой парсинга — реальная порча данных."""
     now = engine_now()
     snapshot_items = positional_snapshot_items(detail.workout_snapshot, len(detail.blocks))
-    snapshot_names = _snapshot_names(detail)
+    snapshot_names = _prescription_exercise_names(detail)
     view = engine_view(detail, now)
     course_program = course_prescription_of(detail)
     course_blocks = (course_program or {}).get("blocks") or []
@@ -143,7 +142,7 @@ def _live_session_response_fields(detail: SessionDetail, *, title: str | None = 
                 order_index=block.order_index, exercise_id=block.exercise_id, complex_id=block.complex_id,
                 result=block.result,
                 protocol_type=item.protocol.type.value if item is not None else None,
-                exercise_name=item.exercise_name if item is not None else snapshot_names[block.order_index],
+                exercise_name=item.exercise_name if item is not None else snapshot_names.get(block.order_index),
                 rest_seconds=rest_seconds_for_protocol(item.protocol) if item is not None else None,
                 started_at=block_started_at(detail, block.order_index),
                 interval_config=_interval_config(item),
