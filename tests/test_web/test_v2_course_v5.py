@@ -560,6 +560,10 @@ async def test_history_edit_rewrites_neither_state_nor_snapshot_nor_targets(sess
         "sets": [{"block_index": 0, "set_number": 4, "value": "15"}],
     })
     assert edited.status_code == 200, edited.text
+    card = edited.json()
+    roles = card["prescription_snapshot"]["provenance"]["course_program"]["blocks"]
+    assert [block["block_role"] for block in roles] == ["a_volume", "a_weighted_strength"]
+    assert [block["exercise_name"] for block in card["blocks"]] == [None, None]  # имя задаёт роль V5.6
     await session.refresh(inclusion)
     await session.refresh(row)
     assert inclusion.progression_state == state and inclusion.progression_state_rev == rev

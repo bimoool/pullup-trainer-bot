@@ -78,6 +78,7 @@ from app.domain.workout_definition import (
 )
 from app.domain.workout_protocol import UserWorkoutProtocol
 from app.domain.workout_snapshot import positional_snapshot_items
+from app.services.course_v5 import course_prescription_of
 from app.services.live_session import (
     LiveSessionService,
     block_started_at,
@@ -272,18 +273,38 @@ def _set_log_note(source: SessionSource, note: str | None, value: Decimal | None
     return format_elective_set_note(note, value)
 
 
+def _prescription_exercise_names(detail: SessionDetail) -> dict[int, str]:
+    """Подписи блоков из снимка, если он соответствует блокам сессии."""
+    blocks = (detail.prescription_snapshot or {}).get("blocks") or []
+    if len(blocks) != len(detail.blocks):
+        return {}
+    if any(saved.get("exercise_id") != block.exercise_id for saved, block in zip(blocks, detail.blocks, strict=True)):
+        return {}
+    return {
+        block.order_index: name
+        for saved, block in zip(blocks, detail.blocks, strict=True)
+        if (name := saved.get("exercise_display_name"))
+    }
+
+
 def _session_response(
     detail: SessionDetail, *, progression: SessionProgressionResponse | None, skipped_reason: str | None,
     title: str | None = None, exercise_names: dict[int, str] | None = None,
     verdicts: SessionVerdicts | None = None, workout_id: int | None = None,
 ) -> SessionResponse:
-    """exercise_names — имена из каталога для блоков без замороженного снимка
-    (manual/STEP); внутренние STEP-роли в него не попадают, поэтому у их
-    блоков имени нет (None), а не техническое "Блок A"."""
     snapshot_items = positional_snapshot_items(detail.workout_snapshot, len(detail.blocks))
+    # Для V5.6 Журнал называет блоки по роли из провенанса («Объём A», «Сила A (5×5)»).
+    snapshot_names = (
+        _prescription_exercise_names(detail)
+        if detail.program_inclusion_id is not None and course_prescription_of(detail) is None
+        else {}
+    )
 
     def _block(block, item) -> SessionBlockResponse:
-        name = item.exercise_name if item is not None else (exercise_names or {}).get(block.exercise_id)
+        name = (
+            item.exercise_name if item is not None
+            else snapshot_names.get(block.order_index) or (exercise_names or {}).get(block.exercise_id)
+        )
         protocol = interval_protocol(item.protocol) if item is not None else None
         return SessionBlockResponse(
             order_index=block.order_index, exercise_id=block.exercise_id, complex_id=block.complex_id,
@@ -371,9 +392,7 @@ async def _openable_workout_ids(
 
 
 async def _catalog_exercise_names(session: AsyncSession, details: list[SessionDetail]) -> dict[int, str]:
-    """Имена упражнений блоков одним запросом. Внутренние STEP-роли
-    (subcategory block_a/block_b — тот же фильтр, что GET /exercises) не
-    получают имени: человекочитаемого у них нет."""
+    """Имена из публичного каталога для блоков без подписи в снимке."""
     exercise_ids = sorted({
         block.exercise_id for detail in details for block in detail.blocks if block.exercise_id is not None
     })

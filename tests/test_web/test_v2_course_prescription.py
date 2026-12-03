@@ -256,6 +256,28 @@ async def test_e_aged_inclusion_without_block_b_work_sets_still_runs_four_sets(
     assert len(working) == 4 and all(Decimal(str(t["value"])) == 5 for t in working)
 
 
+async def test_legacy_step_journal_keeps_both_frozen_live_exercise_names(session, user: User, clock):
+    await _enrol(session, user, await _pullups(session))
+    occurrence = (await _main_occurrences(session, user))[0]
+    started = await _start(session, user, occurrence["id"])
+    assert started.status_code == 200, started.text
+    body = started.json()
+    expected_names = ["Подтягивания — объём", "Подтягивания — сила"]
+    assert [block["exercise_name"] for block in body["blocks"]] == expected_names
+
+    strength = await session.get(Exercise, body["blocks"][1]["exercise_id"])
+    strength.display_name = "Новая подпись силы"
+    await session.flush()
+    await _log(session, user, body, [[10, 10, 10, 12], [3, 3, 3, 3, 6]])
+    await _complete(session, user, body["id"])
+
+    journal = await v2_get(session, user.telegram_id, "/api/v2/sessions?status=completed")
+    assert journal.status_code == 200, journal.text
+    card = next(entry for entry in journal.json()["sessions"] if entry["id"] == body["id"])
+    assert [block["exercise_name"] for block in card["blocks"]] == expected_names
+    assert card["plan_item_id"] == occurrence["id"]
+
+
 # --- A / B: подход на максимум в рецепте и до чтения TrainingSession V2 ------------------------------
 
 
