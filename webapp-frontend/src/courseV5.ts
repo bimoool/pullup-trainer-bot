@@ -85,6 +85,12 @@ const BLOCK_LABEL: Record<string, string> = {
   b_weighted_strength: "Сила B (5×3)",
 };
 
+export function courseBlockLabel(role: unknown): string | null {
+  return typeof role === "string" && Object.prototype.hasOwnProperty.call(BLOCK_LABEL, role)
+    ? BLOCK_LABEL[role]
+    : null;
+}
+
 /** Название блока основного занятия V5.6 по порядку блока в сессии — из замороженного рецепта сессии
  * (`prescription_snapshot.provenance.course_program.blocks[i].block_role`): «Объём A», «Сила A (5×5)».
  * null — снимка/роли нет (не V5.6, старая сессия): подпись не выдумываем. */
@@ -98,7 +104,7 @@ export function courseBlockName(snapshot: Record<string, unknown> | null | undef
   }
   const block = blocks[blockIndex];
   const role = block !== null && typeof block === "object" ? (block as Record<string, unknown>)["block_role"] : null;
-  return typeof role === "string" ? BLOCK_LABEL[role] ?? null : null;
+  return courseBlockLabel(role);
 }
 
 const DECISION_TEXT: Record<string, string> = {

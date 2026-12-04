@@ -1,4 +1,4 @@
-import { blockChecks, courseTargetText } from "./courseV5";
+import { blockChecks, courseBlockLabel, courseTargetText } from "./courseV5";
 import { Button } from "@telegram-apps/telegram-ui";
 import { Icon } from "./Icon";
 import { useEffect, useRef, useState } from "react";
@@ -806,14 +806,14 @@ export function SessionLiveScreen({
     setPanelOpen(true);
   }
   const editLabel = resultInputLabel(block?.protocol_type ?? null, block?.targets[editSetNumber - 1] ?? null);
-  // Имя блока — из замороженного снимка тренировки, если он есть, иначе из
-  // библиотеки (legacy/STEP). null — имени нет, label не показываем.
+  // Название роли V5.6 — из снимка рецепта. Для остальных блоков — имя упражнения.
   const blockName = (candidate: typeof block): string | null => {
     if (candidate === null) {
       return null;
     }
-    if (candidate.exercise_name !== null) {
-      return candidate.exercise_name;
+    const name = courseBlockLabel(candidate.course_block?.block_role) ?? candidate.exercise_name;
+    if (name !== null) {
+      return name;
     }
     return candidate.exercise_id !== null && resolveExerciseName ? resolveExerciseName(candidate.exercise_id) : null;
   };

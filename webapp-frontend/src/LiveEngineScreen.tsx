@@ -6,7 +6,7 @@ import {
   type LiveSessionCompleteResponse, type LiveSessionResponse,
 } from "./apiV2";
 import { formatDuration, formatLoggedSetSummary, formatNumber } from "./blockFormat";
-import { courseBlockLoadText } from "./courseV5";
+import { courseBlockLabel, courseBlockLoadText } from "./courseV5";
 import { useDisplayPrefs } from "./displayPrefs";
 import { isCompleteDecimal, sanitizeDecimalInput } from "./decimalInput";
 import { EFFORT_SCALE, WORKOUT_COMMENT_MAX } from "./effortScale";
@@ -568,8 +568,9 @@ export function LiveEngineScreen({ initDataRaw, initialSession, onCompleted, onL
     if (!candidate) {
       return null;
     }
-    if (candidate.exercise_name) {
-      return candidate.exercise_name;
+    const name = courseBlockLabel(candidate.course_block?.block_role) ?? candidate.exercise_name;
+    if (name) {
+      return name;
     }
     return candidate.exercise_id !== null && resolveExerciseName ? resolveExerciseName(candidate.exercise_id) : null;
   };
