@@ -1,4 +1,4 @@
-import { describeCourseOutcome } from "./courseV5";
+import { courseBlockLabel, describeCourseOutcome } from "./courseV5";
 import { Button } from "@telegram-apps/telegram-ui";
 
 import type { LiveSessionCompleteResponse, SetLogResponseV2 } from "./apiV2";
@@ -113,11 +113,10 @@ export function SessionSummaryScreen({ result, onClose, resolveExerciseName, tit
       {result.blocks.map((block) => {
         // name=null (internal STEP-роль без публичного имени) значит заголовок
         // несёт только статус/счёт — не "Блок A", не "Упражнение #id".
-        const name = block.exercise_name !== null
-          ? block.exercise_name
-          : block.exercise_id !== null && resolveExerciseName
+        const name = courseBlockLabel(block.course_block?.block_role) ?? block.exercise_name
+          ?? (block.exercise_id !== null && resolveExerciseName
             ? resolveExerciseName(block.exercise_id)
-            : (block.complex_id !== null ? "Комплекс" : null);
+            : (block.complex_id !== null ? "Комплекс" : null));
         const target = block.targets.length;
         const done = block.set_logs.length;
         const intervalResult = isIntervalResult(block.result) ? block.result : null;

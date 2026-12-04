@@ -118,8 +118,8 @@ test("V5.6 на свежем профиле: онбординг → програ
   expect(inclusionId).not.toBeNull();
 
   // Тренировка A: объём 7/7/7/7+ (отдых 4:00), 15:00 до силы, сила 5/5/5/5/5–8 (отдых 3:00).
-  const A = "Подтягивания — объём";
-  const S = "Подтягивания — сила";
+  const A = "Объём A";
+  const S = "Сила с помощью";
   // У измеренной сессии должно быть хотя бы полминуты, чтобы минуты в Аналитике не округлились до нуля.
   await page.waitForTimeout(31_000);
   await playSets(page, [
@@ -147,6 +147,9 @@ test("V5.6 на свежем профиле: онбординг → програ
   await page.getByTestId("engine-save").click();
 
   // Итог.
+  const summaryBlocks = page.locator(".live-summary-screen .live-card-title");
+  await expect(summaryBlocks.filter({ hasText: A })).toHaveCount(1);
+  await expect(summaryBlocks.filter({ hasText: S })).toHaveCount(1);
   await expect(page.getByTestId("course-progression")).toContainText("Следующая тренировка B");
   await page.getByRole("button", { name: "Закрыть" }).click();
 
@@ -228,8 +231,8 @@ test("V5.6 следующая тренировка B исполняется по
   await expect(page.getByText("Блок 2: 5/5/5/5/5–8")).toBeVisible();
   await page.getByRole("button", { name: "Начать", exact: true }).click();
 
-  const B = "Подтягивания — объём";
-  const S = "Подтягивания — сила";
+  const B = "Объём B";
+  const S = "Сила с помощью";
   const volume = Array.from({ length: 10 }, (_, i) => ({
     exercise: B, target: `Подход ${i + 1}/10 · Цель: 5 повт.`, value: "5", restAfter: i < 9 ? REST_60 : rest(15),
   }));
@@ -246,6 +249,9 @@ test("V5.6 следующая тренировка B исполняется по
   await page.getByTestId("engine-confirm-submit").click();
   await expect(page.getByTestId("engine-complete")).toBeVisible();
   await page.getByTestId("engine-save").click();
+  const summaryBlocks = page.locator(".live-summary-screen .live-card-title");
+  await expect(summaryBlocks.filter({ hasText: B })).toHaveCount(1);
+  await expect(summaryBlocks.filter({ hasText: S })).toHaveCount(1);
   await expect(page.getByTestId("course-progression")).toContainText("Следующая тренировка A");
   await page.getByRole("button", { name: "Закрыть" }).click();
 
