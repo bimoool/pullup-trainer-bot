@@ -227,14 +227,14 @@ class PlanScheduleService:
         self, *, user_id: int, plan_item_id: int, today: date, day_of_week: int | None,
         plan_week_id: int | None, scheduled_date: date | None,
     ) -> PlanItem | None:
-        """None — занятие не найдено / чужое (404). RescheduleError — нельзя (422)."""
+        """None — занятие не найдено, чужое или относится к снятому курсу (404). RescheduleError — 422."""
         plan = await self._plans.get_for_user(user_id)
         item = await self._plans.get_plan_item_for_user(plan_item_id, user_id)
         if plan is None or item is None or item.status == PlanItemStatus.REMOVED:
             return None
         if item.occurrence_index is None and not item.legacy_aggregate and item.program_inclusion_id is not None:
-            # Строка курса старой формы, которую converge_user_plan не заменил занятиями (курс снят / не
-            # повторяющийся / без слотов): как и раньше (#188 D2), программные строки не переносятся — 404.
+            # Строка курса старой формы, которую converge_user_plan не заменил занятиями
+            # (курс не повторяющийся или без слотов): такую строку нельзя перенести (#188 D2).
             return None
         if item.legacy_aggregate or item.occurrence_index is None:
             raise RescheduleError("Это историческая строка плана — её нельзя перенести")
@@ -244,6 +244,10 @@ class PlanScheduleService:
         source = await self._plans.get_plan_week_for_user(item.plan_week_id, user_id) if item.plan_week_id else None
         if source is not None and source.week_number < current_number:
             raise RescheduleError("Неделя недоступна для планирования")
+        if item.program_inclusion_id is not None:
+            inclusion = await self._plans.get_inclusion_for_user(item.program_inclusion_id, user_id)
+            if inclusion is None or not inclusion.is_active:
+                return None
 
         target = source
         if scheduled_date is not None:

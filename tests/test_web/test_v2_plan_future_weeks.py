@@ -1,5 +1,5 @@
 """#301 — будущие недели продолжающегося курса не пустые: POST /plan/weeks и GET /plan
-отдают занятия курса; «Убрать курс» снимает невыполненные будущие занятия.
+отдают занятия курса; «Убрать курс» скрывает незасчитанные будущие занятия (PL10).
 
 issue #304 (PROGRAM_PLAN_V2 §6, D8, J12): будущие недели видимы И стартуемы — занятие будущей недели
 стартует и засчитывается само (раньше — 422). Одна строка = одно занятие: курс из двух элементов
@@ -20,7 +20,7 @@ from app.db.models_program import (
     TrainingSession,
 )
 from app.domain.multi_program import MetricType, ProgramStructureType, WeekPhase
-from tests.test_web._v2_client import v2_get, v2_post
+from tests.test_web._v2_client import v2_get, v2_patch, v2_post
 
 TG = 1001
 
@@ -77,19 +77,36 @@ async def test_readd_after_removal_has_no_ghost_or_duplicate_future_rows(session
     inclusion_id = await _include(session, user)
     plan = (await v2_get(session, user.telegram_id, "/api/v2/plan")).json()["plan"]
     current = plan["plan_weeks"][-1]["week_number"]
-    await v2_post(session, user.telegram_id, "/api/v2/plan/weeks", {"week_number": current + 1})
+    future = current + 1
+    assert (await v2_post(session, user.telegram_id, "/api/v2/plan/weeks", {"week_number": future})).status_code == 200
+    plan = (await v2_get(session, user.telegram_id, "/api/v2/plan")).json()["plan"]
+    weeks = _by_week(plan)
+    future_ids = sorted(i["id"] for i in weeks[future])
+    current_ids = sorted(i["id"] for i in weeks[current])
+    assert len(future_ids) == len(current_ids) == 3
+    move = await v2_patch(session, user.telegram_id, f"/api/v2/plan-items/{future_ids[0]}", {"day_of_week": 3})
+    assert move.status_code == 200, move.text
+    moved = move.json()
+    assert moved["id"] == future_ids[0] and moved["scheduled_date"] is not None
 
     removed = await v2_post(session, user.telegram_id, f"/api/v2/program-inclusions/{inclusion_id}/deactivate", {})
     assert removed.status_code == 200
     plan = (await v2_get(session, user.telegram_id, "/api/v2/plan")).json()["plan"]
     weeks = _by_week(plan)
-    # #304 C1: незасчитанные занятия убранного курса в текущей неделе не отдаются (их старт — 422); строки в БД
-    # остаются (возобновление вернёт их). Будущая неделя очищена (#301).
-    assert current not in weeks and current + 1 not in weeks
-    current_ids = sorted((await session.execute(
-        select(PlanItem.id).where(PlanItem.program_inclusion_id == inclusion_id, PlanItem.status == "open"),
+    # #304 C1 / PL10: незасчитанные занятия скрыты в обеих неделях и сохранены для возобновления курса.
+    assert current not in weeks and future not in weeks
+    stored_ids = sorted((await session.execute(
+        select(PlanItem.id).where(PlanItem.program_inclusion_id == inclusion_id),
     )).scalars().all())
-    assert len(current_ids) == 3
+    assert stored_ids == sorted(current_ids + future_ids)
+    hidden_start = await v2_post(session, user.telegram_id, "/api/v2/sessions/live", {
+        "client_session_id": str(uuid.uuid4()), "plan_item_ids": [future_ids[0]],
+    })
+    assert hidden_start.status_code == 422, hidden_start.text
+    hidden_move = await v2_patch(
+        session, user.telegram_id, f"/api/v2/plan-items/{future_ids[0]}", {"day_of_week": 5},
+    )
+    assert hidden_move.status_code == 404, hidden_move.text
 
     program_id = (await session.execute(select(Program.id).where(Program.name == "Курс 301"))).scalar_one()
     again = await v2_post(session, user.telegram_id, "/api/v2/program-inclusions", {"program_id": program_id})
@@ -97,10 +114,12 @@ async def test_readd_after_removal_has_no_ghost_or_duplicate_future_rows(session
     plan = (await v2_get(session, user.telegram_id, "/api/v2/plan")).json()["plan"]
     # #304 (§2): повторное подключение ВОЗОБНОВЛЯЕТ прежнее включение (не новое), без дублей и «призраков».
     assert again.json()["id"] == inclusion_id
-    future = [i for i in plan["plan_items"] if i["program_inclusion_id"] == again.json()["id"]]
-    weeks = _by_week({**plan, "plan_items": future})
-    assert len(weeks[current]) == 3 and len(weeks[current + 1]) == 3
-    assert sorted(i["id"] for i in weeks[current]) == current_ids  # те же занятия, не новые
+    resumed_items = [i for i in plan["plan_items"] if i["program_inclusion_id"] == inclusion_id]
+    weeks = _by_week({**plan, "plan_items": resumed_items})
+    assert sorted(i["id"] for i in weeks[current]) == current_ids
+    assert sorted(i["id"] for i in weeks[future]) == future_ids
+    resumed_item = next(i for i in weeks[future] if i["id"] == moved["id"])
+    assert resumed_item["day_of_week"] == 3 and resumed_item["scheduled_date"] == moved["scheduled_date"]
 
 
 async def test_course_occurrence_of_future_week_starts_and_credits_itself(session, user: User):

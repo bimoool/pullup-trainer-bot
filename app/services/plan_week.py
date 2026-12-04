@@ -43,19 +43,6 @@ class PlanWeekService:
         """#301 — каноническая починка снимка без program_items (см. PlanConvergenceService)."""
         return await self._convergence.converge_inclusion_snapshot(inclusion)
 
-    async def release_future_weeks_of_inclusion(self, *, inclusion: ProgramInclusion, today: date) -> int:
-        """#301 — «Убрать курс»: строки этого курса в БУДУЩИХ неделях (после текущей) — это
-        ещё не выполнявшиеся плановые слоты, не история; убираем те, на которые нет ни одной
-        сессии (SessionPlanItem). Текущая и прошлые недели не трогаются (как и раньше), строки
-        с сессиями — тоже. Возвращает число удалённых строк."""
-        plan = await self._plans.get_by_id(inclusion.training_plan_id)
-        if plan is None:
-            return 0
-        current_number = plan_week_number(plan.created_at.date(), today)
-        return await self._plans.delete_unperformed_inclusion_items_after_week(
-            program_inclusion_id=inclusion.id, after_week_number=current_number,
-        )
-
     async def ensure_plannable_week(self, *, training_plan_id: int, week_number: int, today: date) -> PlanWeek | None:
         """issue #275 — get-or-create PlanWeek для планирования вперёд. None — неделя вне окна
         «текущая .. +4» (прошлая/слишком далёкая). Недостающие промежуточные недели создаются тоже;

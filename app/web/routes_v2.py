@@ -1205,8 +1205,8 @@ async def deactivate_program_inclusion(
     init_data: InitData = Depends(get_validated_init_data),
     session: AsyncSession = Depends(get_session, scope="function"),
 ) -> ProgramInclusionResponse:
-    """«Убрать курс из плана» (issue #266): is_active=false, строки истории
-    (PlanItem/сессии/снимок) не удаляются; expires_at фиксирует дату окончания.
+    """«Убрать курс из плана»: is_active=false, expires_at фиксирует дату окончания.
+    Занятия сохраняют идентичность для возобновления курса (PL10).
     Идемпотентно. Чужой/несуществующий id — 404."""
     user = await _require_user(session, init_data)
     inclusion = await TrainingPlanRepository(session).get_inclusion_for_user(inclusion_id, user.id)
@@ -1217,11 +1217,6 @@ async def deactivate_program_inclusion(
         inclusion.status = InclusionStatus.REMOVED.value
         if inclusion.expires_at is None:
             inclusion.expires_at = datetime.now(UTC)
-        # #301 — ещё не выполнявшиеся строки курса в будущих неделях снимаются вместе с курсом
-        # (иначе «призраки» убранного курса); текущая/прошлые недели и всё с сессиями — как раньше.
-        await PlanWeekService(session).release_future_weeks_of_inclusion(
-            inclusion=inclusion, today=_plan_today(user),
-        )
         await session.commit()
     access_levels = await _inclusion_access_levels(session, [inclusion])
     return _program_inclusion_response(inclusion, user, access_levels.get(inclusion.id))
@@ -1373,8 +1368,8 @@ async def move_plan_item(
 ) -> PlanItemResponse:
     """Перенос занятия (issue #304, PL6): ЛЮБОЙ источник — курс, свой план, ручное; неделя
     (plan_week_id), день (day_of_week, null = свободный пул) или дата (scheduled_date). Идентичность
-    занятия сохраняется; засчитанное, прошлое и историческая строка не двигаются (422). Чужой /
-    несуществующий — 404 (не раскрываем разницу)."""
+    занятия сохраняется; засчитанное, прошлое и историческая строка не двигаются (422).
+    Чужое, несуществующее или скрытое занятие снятого курса — 404."""
     user = await _require_user(session, init_data)
     plan = await TrainingPlanRepository(session).get_for_user(user.id)
     if plan is not None:
