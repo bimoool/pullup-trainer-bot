@@ -551,20 +551,22 @@ async def test_inactive_inclusion_is_not_materialised_into_future_weeks(session,
     assert await _items_of_week(session, week2.id) == []
 
 
-async def test_release_future_weeks_drops_unperformed_future_rows_only(session, user: User):
+async def test_inactive_inclusion_keeps_already_materialised_weeks(session, user: User):
     program, program_items = await _make_recurring_program(session)
     plan = await _make_plan_with_inclusion(session, user, program, program_items=program_items)
     service = PlanWeekService(session)
     today = date(2026, 9, 21)
-    week1 = await service.ensure_current_plan_week(training_plan_id=plan.id, today=today)
-    week3 = await service.ensure_plannable_week(training_plan_id=plan.id, week_number=3, today=today)
+    await service.ensure_current_plan_week(training_plan_id=plan.id, today=today)
+    await service.ensure_plannable_week(training_plan_id=plan.id, week_number=3, today=today)
     inclusion = (await TrainingPlanRepository(session).list_inclusions(plan.id))[0]
+    before = {item.id for item in await _plan_items(session, plan.id)}
+    assert len(before) == 9
+    inclusion.is_active = False
+    await session.flush()
 
-    removed = await service.release_future_weeks_of_inclusion(inclusion=inclusion, today=today)
+    await service.ensure_current_plan_week(training_plan_id=plan.id, today=today)
 
-    assert removed == 6  # недели 2 и 3 по 3 занятия
-    assert len(await _items_of_week(session, week1.id)) == 3  # текущая не тронута
-    assert await _items_of_week(session, week3.id) == []
+    assert {item.id for item in await _plan_items(session, plan.id)} == before
 
 
 async def test_past_gap_weeks_are_created_empty(session, user: User):
