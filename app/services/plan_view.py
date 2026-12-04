@@ -232,10 +232,6 @@ class PlanScheduleService:
         item = await self._plans.get_plan_item_for_user(plan_item_id, user_id)
         if plan is None or item is None or item.status == PlanItemStatus.REMOVED:
             return None
-        if item.program_inclusion_id is not None:
-            inclusion = await self._plans.get_inclusion_for_user(item.program_inclusion_id, user_id)
-            if inclusion is None or not inclusion.is_active:
-                return None
         if item.occurrence_index is None and not item.legacy_aggregate and item.program_inclusion_id is not None:
             # Строка курса старой формы, которую converge_user_plan не заменил занятиями
             # (курс не повторяющийся или без слотов): такую строку нельзя перенести (#188 D2).
@@ -248,6 +244,10 @@ class PlanScheduleService:
         source = await self._plans.get_plan_week_for_user(item.plan_week_id, user_id) if item.plan_week_id else None
         if source is not None and source.week_number < current_number:
             raise RescheduleError("Неделя недоступна для планирования")
+        if item.program_inclusion_id is not None:
+            inclusion = await self._plans.get_inclusion_for_user(item.program_inclusion_id, user_id)
+            if inclusion is None or not inclusion.is_active:
+                return None
 
         target = source
         if scheduled_date is not None:

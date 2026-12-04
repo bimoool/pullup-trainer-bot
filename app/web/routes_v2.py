@@ -1368,8 +1368,8 @@ async def move_plan_item(
 ) -> PlanItemResponse:
     """Перенос занятия (issue #304, PL6): ЛЮБОЙ источник — курс, свой план, ручное; неделя
     (plan_week_id), день (day_of_week, null = свободный пул) или дата (scheduled_date). Идентичность
-    занятия сохраняется; засчитанное, прошлое и историческая строка не двигаются (422). Чужой /
-    несуществующий — 404 (не раскрываем разницу)."""
+    занятия сохраняется; засчитанное, прошлое и историческая строка не двигаются (422).
+    Чужое, несуществующее или скрытое занятие снятого курса — 404."""
     user = await _require_user(session, init_data)
     plan = await TrainingPlanRepository(session).get_for_user(user.id)
     if plan is not None:

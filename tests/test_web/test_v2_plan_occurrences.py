@@ -683,7 +683,7 @@ async def test_custom_plan_rejects_empty_workout_without_creating_plan(session, 
 
 
 async def test_reschedule_course_occurrence_keeps_identity_and_completed_does_not_move(session, user: User, clock):
-    await _enrol(session, user, clock)
+    inclusion = await _enrol(session, user, clock)
     await v2_post(session, user.telegram_id, "/api/v2/plan/weeks", {"week_number": 2})
     plan = await _plan(session, user)
     occurrences = _week_items(plan, 1)
@@ -709,6 +709,13 @@ async def test_reschedule_course_occurrence_keeps_identity_and_completed_does_no
         session, user.telegram_id, f"/api/v2/plan-items/{occurrences[0]['id']}", {"day_of_week": 2},
     )
     assert refused.status_code == 422
+    removed = await v2_post(session, user.telegram_id, f"/api/v2/program-inclusions/{inclusion['id']}/deactivate", {})
+    assert removed.status_code == 200, removed.text
+    refused_after_removal = await v2_patch(
+        session, user.telegram_id, f"/api/v2/plan-items/{occurrences[0]['id']}", {"day_of_week": 2},
+    )
+    assert refused_after_removal.status_code == 422, refused_after_removal.text
+    assert refused_after_removal.json() == refused.json()
     performed = (await session.execute(
         select(TrainingSession.performed_at).where(TrainingSession.id == started.json()["id"]),
     )).scalar_one()
