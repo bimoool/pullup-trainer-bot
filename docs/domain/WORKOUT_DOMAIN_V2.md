@@ -237,10 +237,16 @@ AD-3: one WorkoutDefinition «Подтягивания» with two blocks, matchi
 
 ## 7. Display contract (shared by plan, live, journal, analytics)
 
-`describe(snapshot_block)` and `exercise_display_name` from the snapshot are the **only** sources
-of block labels. Course blocks therefore always have names (D15). The same function feeds
-Workout Detail, Plan card, Pre-screen, Live, Summary and Journal; one golden test per example in
-§3.1 asserts identical strings on every surface.
+Use the resolved prescription on Workout Detail, Plan cards and the Pre-screen. Live,
+Summary and Journal use the session's frozen prescription. Ordinary block labels
+come from `describe(snapshot_block)` and `exercise_display_name` (D15). For each
+golden example in §3.1, verify the workout title and prescribed targets on each
+surface that displays them.
+
+For V5.6 main sessions, the Pre-screen shows numbered recipe headings such as
+«Блок 1: 7/7/7/7+» and «Блок 2: 5/5/5/5/5–8». Live, Summary and Journal
+use the names from the frozen course block roles, such as «Объём A» and
+«Сила с помощью». [Product specification](../PROJECT_SPEC.md#6-ограничения-и-известный-долг)
 
 ## 8. Compatibility with V1 protocols
 

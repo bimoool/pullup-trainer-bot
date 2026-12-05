@@ -27,6 +27,8 @@ record the installed revision with each observed result.
 | **J11** | min_rest_days prevents invalid main placement/start | D S W E R | With last main on Mon and `min_days_between_starts` = OD-2 value: plan shows the next main occurrence «доступно с <date>»; server rejects start before it with `too_early{available_from}` on v2 live, legacy API and bot; week capacity shows «не успеть на этой неделе» for infeasible occurrences (example in PROGRAM_PLAN §4 K2); post-factum log of an earlier date allowed and flagged |
 | **J12** | Future-week visibility/startability | S W E | Weeks +1…+4 visible; a future-week course occurrence starts (no 422) when spacing/access allow; completing it credits that future occurrence; current week unchanged |
 
-Cross-cutting assertions in every E journey: no raw slug or id in visible text; no «0.5»
-workout; no «0:00»/«0 повт.» fake targets; names identical across Detail, Plan, Live, Summary,
-Journal (WORKOUT §7).
+In every E journey, check for consistent workout titles across Detail, Plan, Live,
+Summary and Journal. Check block headings against the
+[display contract](WORKOUT_DOMAIN_V2.md#7-display-contract-shared-by-plan-live-journal-analytics).
+Visible text must omit raw slugs and IDs, fractional workout counts such as «0.5»,
+and placeholder targets such as «0:00» or «0 повт.».
