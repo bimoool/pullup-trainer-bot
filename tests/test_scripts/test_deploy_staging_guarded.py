@@ -835,9 +835,20 @@ def test_legacy_production_workflow_refuses_before_any_ssh():
     assert "::error::" in refused.stdout
 
 
-def test_existing_staging_workflow_and_legacy_runner_are_not_touched():
+def test_staging_workflows_share_a_non_cancelling_concurrency_group():
+    pattern = r"^concurrency:\n  group: deploy-staging\n  cancel-in-progress: false$"
+    for name in ("deploy-staging.yml", "deploy-staging-guarded.yml"):
+        workflow = (ROOT / ".github/workflows" / name).read_text()
+        assert re.search(pattern, workflow, re.MULTILINE), name
+
+
+def test_existing_staging_workflow_and_legacy_runner_match_reviewed_baseline():
+    # PR #376 intentionally added the shared concurrency group to the legacy workflow.
+    # Its merged commit contains that change and leaves the legacy runner intact.
+    baseline = "5648686dd299cd54c8c03798dd7372f1de273c64"
+    paths = (".github/workflows/deploy-staging.yml", "deploy/deploy-run.sh")
     out = subprocess.run(
-        ["git", "diff", "--name-only", "4298f8b9727f91d4a150431fd0d9e06131944d27", "HEAD"],
+        ["git", "diff", "--name-only", baseline, "HEAD", "--", *paths],
         capture_output=True,
         text=True,
         cwd=ROOT,
@@ -845,12 +856,7 @@ def test_existing_staging_workflow_and_legacy_runner_are_not_touched():
     )
     if out.returncode != 0:
         pytest.skip("git history unavailable")
-    changed = set(out.stdout.split())
-    for forbidden in (
-        ".github/workflows/deploy-staging.yml",
-        "deploy/deploy-run.sh",
-    ):
-        assert forbidden not in changed
+    assert not out.stdout.split()
 
 
 def test_transient_unhealthy_staging_container_recovers_before_deadline(sandbox):
