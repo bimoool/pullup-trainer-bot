@@ -515,6 +515,8 @@ export interface SubscriptionResponse {
   price_stars?: number | null;
   activation_deadline_at?: string | null;
   can_purchase?: boolean;
+  retained_access?: boolean;
+  returning_member?: boolean;
   bot_url?: string | null;
   is_onboarded: boolean;
   status: string | null;

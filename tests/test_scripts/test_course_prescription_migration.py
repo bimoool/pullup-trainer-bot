@@ -181,12 +181,13 @@ def test_e_single_head_follows_training_session_v2(scratch_dsn):  # noqa: F811
     from alembic.script import ScriptDirectory
 
     script = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert script.get_heads() == ["c9d4e5f6a712"]
+    assert script.get_heads() == ["df7a9c5b3201"]
+    assert script.get_revision("df7a9c5b3201").down_revision == "c9d4e5f6a712"
     assert script.get_revision("c9d4e5f6a712").down_revision == V5_REVISION
     assert script.get_revision(REVISION).down_revision == PRE_REVISION
     assert script.get_revision(V5_REVISION).down_revision == REVISION
     _alembic(scratch_dsn, "upgrade", "head")
-    assert _scalar(scratch_dsn, "SELECT version_num FROM alembic_version") == "c9d4e5f6a712"
+    assert _scalar(scratch_dsn, "SELECT version_num FROM alembic_version") == "df7a9c5b3201"
 
 
 _SESSION_BLOCK_FACTS = (
@@ -244,6 +245,7 @@ def test_paid_course_upgrade_preserves_existing_account_and_pending_order(scratc
         SELECT count(*) FROM users u JOIN pending_payments p ON u.id = p.user_id
          WHERE u.id = 1001 AND u.subscription_status = 'active'
            AND u.subscription_expires_at = '2027-01-03 10:00+00'
+           AND u.course_cohort IS NULL AND u.return_offer_at IS NULL
            AND NOT u.paid_course AND u.pending_days = 0 AND u.activation_deadline_at IS NULL
            AND u.sales_consent_at IS NULL AND u.sales_stage = 0
            AND p.external_order_id = 'old-order' AND p.status = 'pending' AND p.amount_rub IS NULL

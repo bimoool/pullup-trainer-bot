@@ -177,7 +177,11 @@ def _course_fields(user: User | None) -> dict:
     username = settings.bot_username.strip().lstrip("@")
     return {
         "paid_course": True,
-        "price_stars": COURSE_PRICE_XTR,
+        "price_stars": (
+            None if user and (user.course_cohort == "retained" or (
+                user.return_offer_at and CoursePassService.has_access_or_reserved(user, now=datetime.now(UTC))
+            )) else COURSE_PRICE_XTR
+        ),
         "activation_deadline_at": deadline if deadline and deadline > datetime.now(UTC) else None,
         "bot_url": f"https://t.me/{username}" if username else None,
     }
@@ -1382,10 +1386,19 @@ async def get_subscription(
             )
 
     course = _course_fields(user)
+    if user and user.course_cohort == "retained":
+        return SubscriptionResponse(
+            paid_course=True, retained_access=True, can_purchase=False,
+            is_onboarded=user.onboarding_completed_at is not None, status="active",
+            status_label=status_label, expires_at=None, has_access=True, price_rub=None,
+            price_stars=None, days=0, pricing_text_html=status_label, robokassa_available=False,
+        )
     if course:
         course["can_purchase"] = settings.paid_course_enabled and (
             user is None or StarsService.can_purchase(user, now=datetime.now(UTC))
         )
+        if user and user.return_offer_at:
+            course["returning_member"] = True
         course["baseline_required"] = user is None or (
             user.onboarding_completed_at is None and await BaselineRepository(session).get_latest_for_user(user.id) is None
         )
@@ -1400,7 +1413,7 @@ async def get_subscription(
         has_access=has_access,
         price_rub=None if course else SUBSCRIPTION_PRICE_RUB,
         days=SUBSCRIPTION_DAYS,
-        pricing_text_html=(
+        pricing_text_html=(status_label or "") if course.get("returning_member") and has_access else (
             f"Разовая оплата — {COURSE_PRICE_XTR} ⭐. Первый доступ на 30 дней с замера или через 14 дней после покупки, "
             "что наступит раньше. Продление добавляет 30 дней без отсрочки. Поддержка — /paysupport."
             if course else texts.PRICING_TEXT

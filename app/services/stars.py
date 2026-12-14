@@ -30,9 +30,11 @@ class StarsService:
 
     @staticmethod
     def can_purchase(user: User, *, now: datetime) -> bool:
+        if user.course_cohort == "retained":
+            return False
         if not CoursePassService.has_access_or_reserved(user, now=now):
             return True
-        return user.subscription_expires_at is not None and not user.pending_days
+        return user.return_offer_at is None and user.subscription_expires_at is not None and not user.pending_days
 
     async def _current_period_id(self, user: User) -> int | None:
         period = await self._history.get_latest_for_user(user.id)
@@ -135,7 +137,10 @@ class StarsService:
             raise InvalidStarsReceipt from error
         if duplicate:
             return None
-        if not user.paid_course and self._legacy(user, payload, amount):
+        # Existing recurring subscriptions can settle after the switch. New
+        # checkouts still cannot open a legacy subscription for a converted account.
+        if (not user.paid_course or user.course_cohort is not None) and self._legacy(user, payload, amount):
+            await self._grants.mark_paid(user.id, now=now)
             return await self._subscriptions.activate_via_stars(
                 user.id, now=now, days=SUBSCRIPTION_DAYS, payment_reference=charge_id
             )

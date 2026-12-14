@@ -9,11 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.db.models import SubscriptionStatus, User
 from app.db.models_grant import GrantStatus
+from app.db.repositories.baselines import BaselineRepository
 from app.db.repositories.grants import GrantRepository
 from app.db.repositories.sales import SalesRepository
 from app.db.repositories.users import UserRepository
 from app.domain.constants import COURSE_PRICE_XTR
-from app.services.sales import Action, grant_available, local_date
+from app.services.sales import Action, grant_available, local_date, return_offer, return_start
+from app.services.subscription import entitled
 
 router = Router()
 
@@ -60,26 +62,23 @@ async def _show(message: Message, user: User, text: str, actions: list[Action]) 
     await message.answer(text, reply_markup=keyboard(actions, enabled=enabled))
 
 
-async def send_offer(message: Message, user: User, *, show_grant: bool = True) -> None:
-    actions = [Action.BUY]
-    text = OFFER
-    if show_grant and grant_available(user, datetime.now(UTC)):
-        actions.append(Action.GRANT)
-        text += "\n\nЕсли оплатить пока сложно, можно подать заявку на грант."
-    await _show(message, user, text, actions)
-
-
 async def show_offers(message: Message, user: User, session: AsyncSession) -> None:
     if message.chat.type != "private" or message.chat.id != user.telegram_id:
+        return
+    if user.paid_course and user.course_cohort == "retained":
+        await message.answer(
+            "Спасибо, что тренируешься с Турникмэном! Для тебя доступ бесплатный навсегда."
+        )
         return
     if not settings.paid_course_enabled or not user.paid_course:
         await message.answer("Текущие условия доступа можно посмотреть в профиле.")
         return
     now = datetime.now(UTC)
     expires = user.subscription_expires_at
-    if user.subscription_status == SubscriptionStatus.ACTIVE and (expires is None or expires > now):
+    returning = user.return_offer_at is not None
+    if entitled(user.subscription_status, expires, now=now):
         if expires is None:
-            await _show(message, user, "Доступ уже открыт бессрочно.", [])
+            await message.answer("Доступ уже открыт бессрочно.")
         elif user.pending_days and user.activation_deadline_at:
             deadline = user.activation_deadline_at
             if deadline > now:
@@ -91,7 +90,15 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
                 status = f"Срок уже идёт. Доступ до {local_date(user, expires)}."
             await _show(message, user, status, [Action.MEASURE])
         else:
-            await _show(message, user, f"Доступ до {local_date(user, expires)}.", [Action.BUY])
+            actions = (
+                []
+                if returning or user.subscription_status == SubscriptionStatus.TRIAL
+                else [Action.BUY]
+            )
+            await _show(message, user, f"Доступ до {local_date(user, expires)}.", actions)
+        return
+    if returning and now < return_start(user):
+        await message.answer("Текущие условия доступа можно посмотреть в профиле.")
         return
     grant = await GrantRepository(session).for_user(user.id)
     if grant and grant.status == GrantStatus.PENDING:
@@ -102,7 +109,7 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
             "Если решишь купить доступ самостоятельно, заявка закроется после оплаты.",
             [Action.BUY],
         )
-    elif expires is not None:
+    elif not returning and expires is not None:
         await _show(
             message,
             user,
@@ -110,7 +117,18 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
             [Action.BUY],
         )
     else:
-        await send_offer(message, user, show_grant=grant is None)
+        text = OFFER
+        if returning:
+            measured = (
+                user.onboarding_completed_at is not None
+                or (await BaselineRepository(session).get_latest_for_user(user.id)) is not None
+            )
+            text = return_offer(user, measured=measured)
+        actions = [Action.BUY]
+        if grant is None and grant_available(user, now):
+            actions.append(Action.GRANT)
+            text += "\n\nЕсли оплатить пока сложно, можно подать заявку на грант."
+        await _show(message, user, text, actions)
 
 
 @router.message(Command("offers"), F.chat.type == "private")
@@ -135,17 +153,20 @@ async def change_consent(callback: CallbackQuery, session: AsyncSession) -> None
         await callback.answer("Открой личный чат с ботом и выбери /offers.")
         return
     locked = await users.get_by_id_for_update(user.id)
-    if enable and (not settings.paid_course_enabled or not locked.paid_course):
-        await callback.answer("Предложения недоступны.")
-        return
-    await SalesRepository(session).set_consent(locked, enable=enable, now=datetime.now(UTC))
+    available = (
+        settings.paid_course_enabled and locked.paid_course and locked.course_cohort != "retained"
+    )
+    now = datetime.now(UTC)
+    if not enable or available:
+        await SalesRepository(session).set_consent(locked, enable=enable, now=now)
     # A failed Telegram acknowledgement must not undo an opt-out.
     await session.commit()
-    await callback.answer(
-        "Предложения и напоминания о доступе включены. Отключить — /offers."
-        if enable
-        else "Предложения и напоминания о доступе отключены."
-    )
+    if enable and not available:
+        await callback.answer("Предложения недоступны.")
+    elif enable:
+        await callback.answer("Предложения и напоминания о доступе включены. Отключить — /offers.")
+    else:
+        await callback.answer("Предложения и напоминания о доступе отключены.")
     if isinstance(callback.message, Message) and callback.message.reply_markup:
         actions = [
             Action(button.callback_data)
@@ -153,8 +174,29 @@ async def change_consent(callback: CallbackQuery, session: AsyncSession) -> None
             for button in row
             if button.callback_data in Action
         ]
+        # A stale keyboard must not reintroduce a purchase or a second grant.
+        has_access = entitled(locked.subscription_status, locked.subscription_expires_at, now=now)
+        if Action.GRANT in actions and (
+            not grant_available(locked, now) or await GrantRepository(session).for_user(locked.id)
+        ):
+            actions.remove(Action.GRANT)
+        renewal = (
+            locked.return_offer_at is None
+            and locked.subscription_status == SubscriptionStatus.ACTIVE
+            and locked.subscription_expires_at is not None
+            and not locked.pending_days
+        )
+        if Action.BUY in actions and (
+            (has_access and not renewal)
+            or (locked.return_offer_at is not None and now < return_start(locked))
+        ):
+            actions.remove(Action.BUY)
+        if Action.MEASURE in actions and not (has_access and locked.pending_days):
+            actions.remove(Action.MEASURE)
         try:
-            await callback.message.edit_reply_markup(reply_markup=keyboard(actions, enabled=enable))
+            await callback.message.edit_reply_markup(
+                reply_markup=keyboard(actions, enabled=enable) if available else None
+            )
         except TelegramBadRequest as error:
             if "message is not modified" not in error.message:
                 raise

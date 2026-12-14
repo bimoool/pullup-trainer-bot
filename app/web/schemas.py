@@ -599,6 +599,8 @@ class SubscriptionResponse(BaseModel):
     robokassa_available: bool
     paid_course: bool = False
     can_purchase: bool = False
+    retained_access: bool = False
+    returning_member: bool = False
     baseline_required: bool = False
     price_stars: int | None = None
     bot_url: str | None = None

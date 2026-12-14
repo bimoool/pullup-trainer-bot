@@ -51,6 +51,7 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
   const [message, setMessage] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const firstPurchase = subscription.baseline_required && subscription.status !== "expired";
+  const returning = subscription.returning_member && subscription.can_purchase;
   const granted = hasCourse(subscription);
   const busy = refreshing || phase === "invoice" || phase === "checking";
   const botUrl = subscription.bot_url;
@@ -143,11 +144,14 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
             {firstPurchase && (
               <p>Два занятия в неделю на силу и выносливость. Ты отмечаешь подходы, а Турникмэн подбирает нагрузку на следующую тренировку.</p>
             )}
+            {returning && !firstPurchase && (
+              <p>Возвращайся к тренировкам. Твоя история сохранена. Разовый платёж поддержит работу бота и поможет закрепить решение вернуться на турник.</p>
+            )}
             {!subscription.can_purchase && !granted && <p>Покупка временно недоступна.</p>}
             {subscription.can_purchase && subscription.price_stars != null && phase !== "confirmed" && (
               <>
                 <p className="course-price">{subscription.price_stars} ⭐ за {subscription.days} дней</p>
-                {firstPurchase && subscription.price_stars === 500 && (
+                {(firstPurchase || returning) && subscription.price_stars === 500 && (
                   <p className="hint">Планируемая цена после запуска — 1 500 ⭐.</p>
                 )}
                 <p>{firstPurchase
@@ -160,7 +164,7 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
                 <p className="hint">Один платёж в Telegram Stars. Продление вручную на 30 дней.</p>
                 {phase !== "pending" && (
                   <button type="button" className="vs-primary" disabled={busy} onClick={() => void pay()}>
-                    {firstPurchase ? "Купить" : "Продлить"} за {subscription.price_stars} ⭐
+                    {firstPurchase || returning ? "Купить" : "Продлить"} за {subscription.price_stars} ⭐
                   </button>
                 )}
               </>

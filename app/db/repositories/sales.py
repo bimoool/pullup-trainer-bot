@@ -17,6 +17,7 @@ class SalesRepository:
             select(User.id)
             .where(
                 User.paid_course,
+                User.course_cohort.is_distinct_from("retained"),
                 User.sales_consent_at.is_not(None),
                 or_(
                     User.sales_last_sent_at.is_(None),
@@ -39,7 +40,10 @@ class SalesRepository:
             PendingPayment.status == PendingPaymentStatus.PENDING,
         )
         blocked_statuses = [GrantStatus.PENDING]
-        if user.subscription_expires_at is None:
+        if user.return_offer_at is not None:
+            # A win-back offer, including its grant, is a single sequence.
+            blocked_statuses = list(GrantStatus)
+        elif user.subscription_expires_at is None:
             blocked_statuses.append(GrantStatus.DECLINED)
         grant = exists().where(
             CourseGrant.user_id == user_id,

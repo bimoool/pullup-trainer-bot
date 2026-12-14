@@ -11,6 +11,7 @@ import aiohttp
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import PendingPayment, PendingPaymentProvider, SubscriptionSource
+from app.db.repositories.grants import GrantRepository
 from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.diagnostics import safe_exception_trace
 from app.domain.constants import SUBSCRIPTION_DAYS, SUBSCRIPTION_DESCRIPTION, SUBSCRIPTION_PRICE_RUB
@@ -232,6 +233,7 @@ class RobokassaService:
                 source=SubscriptionSource.ROBOKASSA,
                 payment_reference=order.external_order_id,
             )
+            await GrantRepository(self._session).mark_paid(order.user_id, now=now)
             await self._pending_payments.mark_confirmed(order.id, resolved_at=now)
             # A later order or a Telegram failure must not roll back this payment.
             await self._session.commit()

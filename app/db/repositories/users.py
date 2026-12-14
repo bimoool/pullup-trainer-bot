@@ -4,6 +4,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.config import settings
 from app.db.models import BodyMetric, Gender, SubscriptionStatus, User
@@ -31,6 +32,17 @@ class UserRepository:
             .on_conflict_do_nothing(index_elements=[User.telegram_id])
         )
         return (await self._session.scalars(select(User).where(User.telegram_id == telegram_id))).one()
+
+    async def legacy_course_accounts(self, *, cutoff: datetime, lock: bool) -> list[User]:
+        query = (
+            select(User)
+            .options(load_only(User.id, User.paid_course, User.course_cohort, User.return_offer_at))
+            .where(User.paid_course.is_(False), User.course_cohort.is_(None), User.created_at <= cutoff)
+            .order_by(User.id)
+        )
+        if lock:
+            query = query.with_for_update()
+        return list(await self._session.scalars(query))
 
     async def get_by_id(self, user_id: int) -> User | None:
         return await self._session.get(User, user_id)

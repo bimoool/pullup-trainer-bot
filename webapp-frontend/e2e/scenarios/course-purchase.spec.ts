@@ -96,8 +96,7 @@ test("Отмена счёта сохраняет предложение, выд�
   expect(checkout.invoices()).toBe(1);
 });
 
-test("Продление через экран подписки ждёт нового срока, даже если исходный доступ активен", async ({ page }) => {
-  let expires = "2030-07-14";
+async function openMemberSubscription(page: Page) {
   await page.route("**/api/hello", (route) => route.fulfill({ json: {
     name: "Test", onboarding_step: "done", is_admin: false, paid_course: true, purchase_required: false,
   } }));
@@ -113,16 +112,42 @@ test("Продление через экран подписки ждёт нов�
   })) {
     await page.route("**/api/" + path, (route) => route.fulfill({ json }));
   }
-  await page.route("**/api/subscription", (route) => route.fulfill({ json: {
-    is_onboarded: true, paid_course: true, can_purchase: true, baseline_required: false,
-    price_stars: 500, days: 30, has_access: true, expires_at: expires, status_label: "До " + expires,
-  } }));
-  await page.route("**/api/subscription/stars", (route) => route.fulfill({ json: { payment_url: invoiceUrl } }));
   await openAppAs(page, 900003);
   await expect(page.getByText("Привет, Test!")).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("pullup:subscription-required", {
     detail: { message: null, openScreen: true },
   })));
+}
+
+test("Участник без перерыва сохраняет доступ без предложений оплаты", async ({ page }) => {
+  await page.route("**/api/subscription", (route) => route.fulfill({ json: {
+    is_onboarded: true, paid_course: true, retained_access: true, has_access: true, can_purchase: false,
+  } }));
+  await openMemberSubscription(page);
+  await expect(page.getByRole("heading", { name: "Бесплатный доступ" })).toBeVisible();
+  await expect(page.getByText(/без ограничения срока/)).toBeVisible();
+  await expect(page.getByText(/⭐|Купить|Продлить|Настроить сообщения/)).toHaveCount(0);
+});
+
+test("После паузы видны условия возврата и сохранение истории", async ({ page }) => {
+  await page.route("**/api/subscription", (route) => route.fulfill({ json: {
+    is_onboarded: true, paid_course: true, returning_member: true, has_access: false, can_purchase: true,
+    price_stars: 500, days: 30, status: "expired", status_label: "Срок истёк", baseline_required: false,
+  } }));
+  await openMemberSubscription(page);
+  await expect(page.getByText(/история сохранена/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Купить за 500 ⭐" })).toBeVisible();
+  await expect(page.getByText(/На первый замер/)).toHaveCount(0);
+});
+
+test("Продление через экран подписки ждёт нового срока, даже если исходный доступ активен", async ({ page }) => {
+  let expires = "2030-07-14";
+  await page.route("**/api/subscription", (route) => route.fulfill({ json: {
+    is_onboarded: true, paid_course: true, can_purchase: true, baseline_required: false,
+    price_stars: 500, days: 30, has_access: true, expires_at: expires, status_label: "До " + expires,
+  } }));
+  await page.route("**/api/subscription/stars", (route) => route.fulfill({ json: { payment_url: invoiceUrl } }));
+  await openMemberSubscription(page);
   const renew = page.getByRole("button", { name: "Продлить за 500 ⭐" });
   await expect(page.getByText(/Новые дни добавятся/)).toBeVisible();
   await expect(page.getByText(/На первый замер/)).toHaveCount(0);

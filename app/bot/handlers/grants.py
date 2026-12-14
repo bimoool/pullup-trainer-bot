@@ -16,6 +16,7 @@ from app.db.models import User
 from app.db.models_grant import GrantStatus
 from app.db.repositories.grants import GrantRepository
 from app.db.repositories.users import UserRepository
+from app.services.course_pass import CoursePassService
 from app.services.grants import CheckoutInProgress, GrantService
 from app.services.sales import local_date
 
@@ -66,11 +67,15 @@ async def open_grant(
             "Сейчас заявка на грант недоступна. Проверить доступ можно через /start."
         )
         return
+    window = await CoursePassService(session).is_first_pass(user, now=datetime.now(UTC))
+    terms = (
+        "После одобрения будет 14 дней на первый замер. Если отложишь его дольше, 30 дней начнутся автоматически."
+        if window else "Срок начнётся с одобрения. Твоя история сохранится."
+    )
     await state.set_state(GrantForm.reason)
     await message.answer(
         "Хочешь тренироваться, но сейчас сложно оплатить программу? Мы можем подарить "
-        "30 дней тренировок. После одобрения будет 14 дней на первый замер. "
-        "Если отложишь его дольше, 30 дней начнутся автоматически.\n\n"
+        f"30 дней тренировок. {terms}\n\n"
         "Напиши одним сообщением короткий абзац до 500 символов о том, почему сложно оплатить. "
         "Не присылай документы, контакты, суммы дохода и данные карты. "
         "Текст увидят администраторы при рассмотрении заявки. "
@@ -170,6 +175,7 @@ async def decide(callback: CallbackQuery, session: AsyncSession) -> None:
         deadline = local_date(user, user.activation_deadline_at)
         text += (
             f" Сделай замер до {deadline}. Если отложишь его дольше, срок начнётся автоматически."
+            if user.activation_deadline_at > datetime.now(UTC) else " Срок уже идёт. Сделай первый замер."
         )
         markup = _button("Начать замер", "course_measure")
     await _notify(callback.bot, user.telegram_id, text, markup)

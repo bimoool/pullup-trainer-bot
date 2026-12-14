@@ -87,6 +87,18 @@ export function SubscriptionScreen({ initDataRaw, onBack, onAccess }: Props) {
   }
 
   const { subscription } = state;
+  if (subscription.retained_access) {
+    return (
+      <main>
+        {onBack && <Button mode="outline" size="s" onClick={onBack}>← Профиль</Button>}
+        <h1 className="plan-title">Бесплатный доступ</h1>
+        <div className="profile-card">
+          <p>Спасибо, что тренируешься с Турникмэном. За тобой сохранён полный доступ без ограничения срока.</p>
+          <p>Продлевать его не нужно. Если раньше оформлял автопродление, проверь его в Telegram.</p>
+        </div>
+      </main>
+    );
+  }
   if (subscription.paid_course) {
     return (
       <div>

@@ -167,6 +167,8 @@ class SubscriptionService:
         без доверия кэшу статуса: кэш может говорить `trial`/`active` после истечения. Единый ответ для
         серверных гейтов v2 (старт курсовой сессии); админ-обхода нет — как в legacy has_access (ADMIN_IDS
         обходят только отдых между тренировками)."""
+        if getattr(user, "course_cohort", None) == "retained":
+            return True
         if getattr(user, "activation_deadline_at", None) is not None:
             return False
         return entitled(user.subscription_status, user.subscription_expires_at, now=now)

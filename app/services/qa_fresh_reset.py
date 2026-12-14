@@ -91,7 +91,7 @@ SYSTEM_TABLES = frozenset({
 })
 # users columns that survive; everything else is reset to its model default.
 PRESERVED_USER_COLUMNS = frozenset({
-    "paid_course", "activation_deadline_at", "pending_days",
+    "paid_course", "course_cohort", "return_offer_at", "activation_deadline_at", "pending_days",
     "sales_consent_at", "sales_stage", "sales_last_sent_at", "sales_last_key",
     "id", "telegram_id", "username", "created_at", "subscription_status", "subscription_expires_at",
 })

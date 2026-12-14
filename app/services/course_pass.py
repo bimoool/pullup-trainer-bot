@@ -25,7 +25,9 @@ class CoursePassService:
     @staticmethod
     def has_access_or_reserved(user: User, *, now: datetime) -> bool:
         """A reserved pass permits onboarding. Training still requires activation."""
-        return entitled(user.subscription_status, user.subscription_expires_at, now=now)
+        return user.course_cohort == "retained" or entitled(
+            user.subscription_status, user.subscription_expires_at, now=now
+        )
 
     async def _measurement_deadline(self, user: User, *, now: datetime) -> datetime | None:
         if user.onboarding_completed_at or await self._baselines.get_latest_for_user(user.id):
@@ -76,6 +78,9 @@ class CoursePassService:
             payment_reference=payment_reference,
             not_before=deadline,
         )
+        # Only a new course pass converts a returning member. An old recurring
+        # payment must keep new offers blocked until that entitlement expires.
+        user.return_offer_at = None
         if deadline is not None:
             await self._history.reserve(user, deadline=deadline, days=pending_days + SUBSCRIPTION_DAYS)
         return user

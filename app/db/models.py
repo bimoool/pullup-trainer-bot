@@ -116,6 +116,8 @@ class User(Base):
     )
     # Закрепляем условия на момент регистрации. Смена флага не меняет права существующих пользователей.
     paid_course: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    course_cohort: Mapped[str | None] = mapped_column(String(16))
+    return_offer_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     activation_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     pending_days: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     sales_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

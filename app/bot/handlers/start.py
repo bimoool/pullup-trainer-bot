@@ -76,6 +76,14 @@ async def _go_home(message: Message, state: FSMContext, user: User, session: Asy
             await message.answer(texts.ONBOARDING_WHAT_NEXT)
             await message.answer(texts.BASELINE_GUIDE, reply_markup=baseline_start_keyboard())
         return
+    if (
+        not cancelled
+        and user.return_offer_at is not None
+        and settings.paid_course_enabled
+        and not CoursePassService.has_access_or_reserved(user, now=datetime.now(UTC))
+    ):
+        await show_offers(message, user, session)
+        return
     text = texts.CANCELLED if cancelled else texts.WELCOME_BACK
     await message.answer(text, reply_markup=bottom_menu_keyboard(is_admin=settings.is_admin(user.telegram_id)))
 

@@ -182,6 +182,8 @@ def test_b_c_aged_db_upgrade_and_converge_preserve_access_and_history(scratch_ds
         ALTER TABLE program_inclusions ADD COLUMN prescription_provenance jsonb;
         ALTER TABLE users
             ADD COLUMN paid_course boolean NOT NULL DEFAULT false,
+            ADD COLUMN course_cohort varchar(16),
+            ADD COLUMN return_offer_at timestamptz,
             ADD COLUMN activation_deadline_at timestamptz,
             ADD COLUMN pending_days integer NOT NULL DEFAULT 0,
             ADD COLUMN sales_consent_at timestamptz,
