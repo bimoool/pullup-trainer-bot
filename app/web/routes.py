@@ -33,8 +33,8 @@ from app.db.repositories.body_metrics import BodyMetricRepository, LastBodyMetri
 from app.db.repositories.elective_workouts import ElectiveWorkoutRepository
 from app.db.repositories.equipment_items import EquipmentItemRepository
 from app.db.repositories.leaderboard import LeaderboardRepository
-from app.db.repositories.training_sessions import TrainingSessionRepository
 from app.db.repositories.pending_payments import PendingPaymentRepository
+from app.db.repositories.training_sessions import TrainingSessionRepository
 from app.db.repositories.users import UserRepository
 from app.db.repositories.workout_drafts import WorkoutDraftRepository
 from app.db.repositories.workout_sets import WorkoutSetRepository

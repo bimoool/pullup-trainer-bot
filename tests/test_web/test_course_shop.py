@@ -14,6 +14,7 @@ from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.db.repositories.subscriptions import SubscriptionRepository
 from app.db.repositories.users import UserRepository
 from app.services.course_pass import CoursePassService
+from app.services.grants import CheckoutInProgress, GrantService
 from app.services.robokassa import RobokassaService
 from app.services.stars import StarsService
 from app.web.db import get_session
@@ -138,3 +139,45 @@ async def test_stars_reservation_blocks_rubles(shop, session):
     response = await shop.post("/checkout", json={"login": login(user.telegram_id), "action": "first"})
     assert response.json()["action"] is None
     assert not await PendingPaymentRepository(session).list_pending()
+
+
+async def test_failure_unblocks_a_grant_without_crediting_the_order(shop, session, monkeypatch):
+    monkeypatch.setattr(settings, "admin_ids", "88001")
+    now = datetime.now(UTC)
+    user = await UserRepository(session).get_or_register(77773)
+    user.created_at = now - 8 * DAY
+    await session.commit()
+    grants = GrantService(session)
+    application = await grants.submit(user.id, "Test", now=now)
+    assert application
+    data = {"login": login(user.telegram_id), "action": "first"}
+    assert (await shop.post("/checkout", json=data)).json()["url"]
+    with pytest.raises(CheckoutInProgress):
+        await grants.decide(application.id, admin_id=88001, approve=True, now=now)
+    order, = await PendingPaymentRepository(session).list_pending()
+    client = FakeRobokassaClient()
+    client.statuses[order.id] = "failed"
+    assert await RobokassaService(session, client).sync_pending_payments(now=now) == 0
+    assert not await SubscriptionRepository(session).list_for_user(user.id)
+    assert await grants.decide(application.id, admin_id=88001, approve=True, now=now)
+    assert user.activation_deadline_at == now + 14 * DAY
+
+
+async def test_ruble_renewal_preserves_paid_days(shop, session):
+    now = datetime.now(UTC)
+    user = await UserRepository(session).get_or_register(77774)
+    user.onboarding_completed_at = now - DAY
+    user.subscription_status = SubscriptionStatus.ACTIVE
+    user.subscription_expires_at = now + 2 * DAY
+    await session.commit()
+    identity = login(user.telegram_id)
+    response = await shop.post("/checkout", json={"login": identity, "action": "first"})
+    assert response.json()["action"] == "renew" and not response.json()["url"]
+    response = await shop.post("/checkout", json={"login": identity, "action": "renew"})
+    assert response.json()["url"]
+    order, = await PendingPaymentRepository(session).list_pending()
+    client = FakeRobokassaClient()
+    client.statuses[order.id] = "paid"
+    assert await RobokassaService(session, client).sync_pending_payments(now=now) == 1
+    assert user.subscription_expires_at == now + 32 * DAY
+    assert user.activation_deadline_at is None
