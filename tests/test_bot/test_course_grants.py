@@ -220,3 +220,21 @@ async def test_checkout_in_progress_postpones_grant_until_reservation_expires(
         grant.id, admin_id=ADMIN, approve=True, now=now + timedelta(minutes=6)
     )
     assert grant.status == GrantStatus.APPROVED and applicant.pending_days == 30
+
+
+async def test_old_admin_button_cannot_bypass_first_measurement(session, applicant, feed):
+    await GrantRepository(session).submit(applicant.id, "Test")
+    await session.commit()
+    await feed(ADMIN, button=f"admin_grant_days:{applicant.id}")
+    await feed(ADMIN, text="30")
+    await session.refresh(applicant)
+    assert applicant.subscription_status == SubscriptionStatus.NONE
+    assert (await GrantRepository(session).for_user(applicant.id)).status == GrantStatus.PENDING
+
+
+async def test_pending_applicant_can_still_buy_in_private_chat(session, applicant, feed):
+    await GrantRepository(session).submit(applicant.id, "Test")
+    await session.commit()
+    [pending] = await feed(applicant.telegram_id, text="/start")
+    assert "рассмотрении" in pending.text
+    assert pending.reply_markup.inline_keyboard[0][0].callback_data == "pay_course"

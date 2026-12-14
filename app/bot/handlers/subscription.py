@@ -44,7 +44,7 @@ async def send_premium_feature_paywall(message: Message, feature: str, user: Use
     )
 
 
-@router.callback_query(F.data == "pay_robokassa")
+@router.callback_query(F.data == "pay_robokassa", F.message.chat.type == "private")
 async def handle_pay_robokassa(callback: CallbackQuery, session: AsyncSession) -> None:
     users = UserRepository(session)
     user = await users.get_by_telegram_id(callback.from_user.id)

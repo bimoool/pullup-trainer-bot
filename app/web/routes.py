@@ -1361,14 +1361,7 @@ async def get_subscription(
     init_data: InitData = Depends(get_validated_init_data),
     session: AsyncSession = Depends(get_session, scope="function"),
 ) -> SubscriptionResponse:
-    """Раздел подписки/оплаты Mini App (issue #53, волна 1) — расширяет
-    статус, уже частично показанный во вкладке "Профиль" (get_profile
-    выше), тем же format_subscription_status (не отдельный веб-текст).
-    price_rub/days/pricing_text_html/robokassa_available не зависят от
-    пользователя — те же SUBSCRIPTION_PRICE_RUB/SUBSCRIPTION_DAYS/
-    texts.PRICING_TEXT/_robokassa_available(), что паивелл бота
-    (app/bot/handlers/subscription.py), отдаются даже неонбордившемуся
-    (фронтенд может показать реквизиты/условия ещё до первой тренировки)."""
+    """Return only the prices and payment options applicable to this account."""
     user = await UserRepository(session).get_by_telegram_id(init_data.user.id)
 
     status_value = None
@@ -1405,7 +1398,7 @@ async def get_subscription(
         status_label=status_label,
         expires_at=expires_at,
         has_access=has_access,
-        price_rub=SUBSCRIPTION_PRICE_RUB,
+        price_rub=None if course else SUBSCRIPTION_PRICE_RUB,
         days=SUBSCRIPTION_DAYS,
         pricing_text_html=(
             f"Разовая оплата — {COURSE_PRICE_XTR} ⭐. 30 дней с первого замера или через 14 дней после покупки, "

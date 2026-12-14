@@ -270,3 +270,32 @@ async def test_rolling_limit_covers_multiple_stages(bot, session, lead):
     assert len(messages(bot)) == 3
     await tick(bot, session, 8)
     assert len(messages(bot)) == 4
+
+
+@pytest.mark.parametrize("command", ["/start", "/cancel", "/paysupport", "pricing_info", "pay_course"])
+async def test_group_never_receives_private_grant_or_payment_details(
+    session, dispatcher, lead, bot, command, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    await GrantRepository(session).submit(lead.id, "Test")
+    await session.commit()
+    create_invoice = AsyncMock(return_value="https://t.me/$test")
+    monkeypatch.setattr(bot, "create_invoice_link", create_invoice)
+    group = Chat(id=-12021, type="supergroup")
+    if command.startswith("/"):
+        update = Update(update_id=91, message=Message(
+            message_id=1,
+            date=datetime.now(UTC),
+            from_user=TgUser(id=lead.telegram_id, is_bot=False, first_name="Test"),
+            chat=group,
+            text=command,
+        ))
+    else:
+        update = make_callback_update(telegram_id=lead.telegram_id, data=command)
+        query = update.callback_query
+        group_message = query.message.model_copy(update={"chat": group})
+        update = update.model_copy(update={"callback_query": query.model_copy(update={"message": group_message})})
+    await dispatcher.feed_update(bot, update, session=session)
+    assert not messages(bot)
+    create_invoice.assert_not_awaited()

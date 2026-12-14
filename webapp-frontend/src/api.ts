@@ -508,15 +508,7 @@ export async function fetchAnalytics(initDataRaw: string): Promise<AnalyticsData
   return apiGet<AnalyticsData>("/api/analytics", initDataRaw);
 }
 
-/** Раздел подписки/оплаты (issue #53, волна 1) — расширяет то, что уже
- * частично видно во вкладке "Профиль" (см. ProfileResponse выше), тем же
- * status_label с бэкенда (app.bot.formatting.format_subscription_status,
- * не отдельный текст на фронтенде). price_rub/days/pricing_text_html/
- * robokassa_available не зависят от пользователя — те же значения, что
- * паивелл бота (app/bot/texts.py::PRICING_TEXT), отдаются даже
- * неонбордившемуся. pricing_text_html — HTML, источник полностью
- * статический (не пользовательский ввод), безопасен для
- * dangerouslySetInnerHTML. */
+/** The server selects one tariff per account. New customers see Stars only. */
 export interface SubscriptionResponse {
   paid_course?: boolean;
   baseline_required?: boolean;
@@ -530,7 +522,7 @@ export interface SubscriptionResponse {
   expires_at: string | null;
   /** #300: сервер считает от subscription_expires_at — доступны ли курсовые тренировки. */
   has_access: boolean;
-  price_rub: number;
+  price_rub: number | null;
   days: number;
   pricing_text_html: string;
   robokassa_available: boolean;

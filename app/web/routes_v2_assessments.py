@@ -18,10 +18,12 @@ from app.db.repositories.users import UserRepository
 from app.domain.leaderboard import age_bucket
 from app.domain.multi_program import MetricType
 from app.domain.peer_insights import MIN_COHORT_SIZE, build_insight
+from app.services.subscription import SubscriptionService
 from app.services.training_analytics import resolve_timezone
 from app.web.auth import get_validated_init_data
 from app.web.db import get_session
 from app.web.rate_limit import TokenBucketLimiter
+from app.web.routes_v2 import _subscription_required
 from app.web.schemas_v2_assessments import (
     AssessmentDetailResponse,
     AssessmentProtocolResponse,
@@ -195,6 +197,10 @@ async def create_assessment_result(
     session: AsyncSession = Depends(get_session, scope="function"),
 ) -> AssessmentResultResponse:
     user = await _current_user(init_data, session)
+    if user.paid_course and user.onboarding_completed_at is None:
+        if not SubscriptionService.is_entitled(user, now=datetime.now(UTC)):
+            raise _subscription_required(user)
+        raise HTTPException(status.HTTP_409_CONFLICT, "Complete onboarding first")
     repo = AssessmentRepository(session)
     protocol = await repo.get_protocol(protocol_id)
     if protocol is None:

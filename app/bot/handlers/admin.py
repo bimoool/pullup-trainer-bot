@@ -481,6 +481,9 @@ async def handle_admin_grant_days_start(callback: CallbackQuery, state: FSMConte
 
     user_id = int(callback.data.removeprefix("admin_grant_days:"))
     user = await UserRepository(session).get_by_id(user_id)
+    if user is None or (user.paid_course and user.onboarding_completed_at is None):
+        await callback.answer("До завершения регистрации используй раздел «Заявки на грант».", show_alert=True)
+        return
     await state.update_data(admin_target_user_id=user_id)
     await state.set_state(AdminStates.waiting_for_grant_days)
     await callback.message.answer(
@@ -501,7 +504,15 @@ async def handle_admin_grant_days_value(message: Message, state: FSMContext, ses
         return
 
     data = await state.get_data()
-    user = await UserRepository(session).get_by_id(data["admin_target_user_id"])
+    if not _is_admin(message.from_user.id):
+        await state.clear()
+        await message.answer(texts.ADMIN_ACCESS_DENIED)
+        return
+    user = await UserRepository(session).get_by_id_for_update(data["admin_target_user_id"])
+    if user.paid_course and user.onboarding_completed_at is None:
+        await state.clear()
+        await message.answer("До завершения регистрации используй раздел «Заявки на грант».")
+        return
     updated = await SubscriptionService(session).grant_by_admin(user.id, now=datetime.now(UTC), days=days)
 
     await state.clear()

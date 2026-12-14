@@ -64,7 +64,7 @@ async def create_course_invoice(bot: Bot, user: User, session: AsyncSession) -> 
     )
 
 
-@router.callback_query(F.data.in_({"pay_stars", "pay_course"}))
+@router.callback_query(F.data.in_({"pay_stars", "pay_course"}), F.message.chat.type == "private")
 async def handle_pay_stars(callback: CallbackQuery, session: AsyncSession) -> None:
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
     if user is None or (callback.data == "pay_course" and not user.paid_course):
@@ -140,6 +140,8 @@ async def handle_successful_payment(message: Message, session: AsyncSession) -> 
         )
     except InvalidStarsReceipt:
         logger.error("Stars receipt requires reconciliation")
+        if message.chat.type != "private":
+            return
         await message.answer("Нужно проверить платёж. Не оплачивай повторно, напиши /paysupport.")
         return
     if user is None:
@@ -148,6 +150,8 @@ async def handle_successful_payment(message: Message, session: AsyncSession) -> 
     # Telegram may not let us deliver a message to this account. Its access
     # must already be durable before the first outgoing request.
     await session.commit()
+    if message.chat.type != "private":
+        return
     confirmation = texts.STARS_PAYMENT_CONFIRMED
     markup = None
     if user.pending_days > 0 and user.activation_deadline_at is not None:
@@ -167,7 +171,7 @@ async def handle_successful_payment(message: Message, session: AsyncSession) -> 
         logger.warning("Stars confirmation delivery failed: %s", type(error).__name__)
 
 
-@router.message(Command("paysupport"))
+@router.message(Command("paysupport"), F.chat.type == "private")
 async def handle_pay_support(message: Message, state: FSMContext, session: AsyncSession) -> None:
     user = await UserRepository(session).get_by_telegram_id(message.from_user.id)
     if user is None:

@@ -70,6 +70,8 @@ async def send_offer(message: Message, user: User, *, show_grant: bool = True) -
 
 
 async def show_offers(message: Message, user: User, session: AsyncSession) -> None:
+    if message.chat.type != "private" or message.chat.id != user.telegram_id:
+        return
     if not settings.paid_course_enabled or not user.paid_course:
         await message.answer("Текущие условия доступа можно посмотреть в профиле.")
         return
@@ -93,7 +95,13 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
         return
     grant = await GrantRepository(session).for_user(user.id)
     if grant and grant.status == GrantStatus.PENDING:
-        await _show(message, user, "Заявка на грант на рассмотрении. Мы сообщим о решении.", [])
+        await _show(
+            message,
+            user,
+            "Заявка на грант на рассмотрении. Мы сообщим о решении. "
+            "Если решишь купить доступ самостоятельно, заявка закроется после оплаты.",
+            [Action.BUY],
+        )
     elif expires is not None:
         await _show(
             message,

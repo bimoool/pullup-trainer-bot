@@ -27,7 +27,9 @@ async def test_miniapp_order_bot_receipt_and_first_measurement(session, dispatch
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             assert (await client.get("/api/hello")).json()["purchase_required"]
-            assert (await client.get("/api/subscription")).json()["can_purchase"]
+            offer = (await client.get("/api/subscription")).json()
+            assert offer["can_purchase"] and offer["price_stars"] == COURSE_PRICE_XTR
+            assert offer["price_rub"] is None and not offer["robokassa_available"]
             order = await client.post("/api/subscription/stars")
             assert order.json() == {"payment_url": invoice.return_value}
             args = invoice.await_args.kwargs

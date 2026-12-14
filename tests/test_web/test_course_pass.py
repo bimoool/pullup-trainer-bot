@@ -142,3 +142,13 @@ async def test_bot_and_miniapp_baseline_replay_cannot_restart_a_paid_course(sess
     assert user.subscription_expires_at == expiration
     [record] = await BaselineRepository(session).list_for_user(user.id)
     assert record.reps == 5
+
+
+async def test_protocol_result_cannot_preempt_paid_baseline(session, paid_user):
+    from tests.test_web.test_v2_assessments import _day, _protocols, _record
+
+    protocols = await _protocols(session, paid_user)
+    protocol_id = protocols["Максимум подтягиваний"]["id"]
+    response = await _record(session, paid_user, protocol_id, 20, _day(-1))
+    assert response.status_code == 402
+    assert (await _protocols(session, paid_user))["Максимум подтягиваний"]["results_count"] == 0

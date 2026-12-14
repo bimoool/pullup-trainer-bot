@@ -80,21 +80,20 @@ async def _go_home(message: Message, state: FSMContext, user: User, session: Asy
     await message.answer(text, reply_markup=bottom_menu_keyboard(is_admin=settings.is_admin(user.telegram_id)))
 
 
-@router.message(CommandStart())
+@router.message(CommandStart(), F.chat.type == "private")
 async def handle_start(message: Message, state: FSMContext, session: AsyncSession) -> None:
     user = await UserRepository(session).get_or_register(message.from_user.id)
     command = (message.text or "").partition(" ")[2].strip()
-    if message.chat.type == "private":
-        if command == "grant":
-            await open_grant(message, state, session, user)
-            return
-        if command == "offers":
-            await state.clear()
-            await show_offers(message, user, session)
-            return
-        if command == "support":
-            await handle_pay_support(message, state, session)
-            return
+    if command == "grant":
+        await open_grant(message, state, session, user)
+        return
+    if command == "offers":
+        await state.clear()
+        await show_offers(message, user, session)
+        return
+    if command == "support":
+        await handle_pay_support(message, state, session)
+        return
     await _go_home(message, state, user, session)
 
 
@@ -106,7 +105,7 @@ async def start_course_measure(callback: CallbackQuery, state: FSMContext, sessi
         await _go_home(callback.message, state, user, session)
 
 
-@router.message(Command("cancel"))
+@router.message(Command("cancel"), F.chat.type == "private")
 async def handle_cancel_command(message: Message, state: FSMContext, session: AsyncSession) -> None:
     users = UserRepository(session)
     user = await users.get_by_telegram_id(message.from_user.id)
@@ -117,7 +116,7 @@ async def handle_cancel_command(message: Message, state: FSMContext, session: As
     await _go_home(message, state, user, session, cancelled=True)
 
 
-@router.callback_query(F.data == "cancel_flow")
+@router.callback_query(F.data == "cancel_flow", F.message.chat.type == "private")
 async def handle_cancel_callback(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
     users = UserRepository(session)
     user = await users.get_by_telegram_id(callback.from_user.id)

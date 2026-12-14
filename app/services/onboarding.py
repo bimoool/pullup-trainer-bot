@@ -72,7 +72,10 @@ class OnboardingService:
         now: datetime,
     ) -> User:
         user = await self._users.get_by_id_for_update(user_id)
-        if user.paid_course and not self._subscriptions.is_entitled(user, now=now):
+        if user.paid_course and (
+            not self._subscriptions.is_entitled(user, now=now)
+            or await self._baselines.get_latest_for_user(user.id) is None
+        ):
             raise SubscriptionRequiredError
         await self._users.update_profile(
             user_id, weight_kg=weight_kg, height_cm=height_cm,
