@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_serializer, model_validator
 
 from app.bot.parsing import MAX_REPS, MIN_REPS
 
@@ -225,6 +225,11 @@ class ProfileResponse(BaseModel):
     age: int | None = None
     timezone: str | None = None
     timezone_label: str | None = None
+
+    @field_serializer("weight_kg", when_used="json-unless-none")
+    def serialize_weight(self, weight: Decimal) -> str:
+        # A fresh SELECT returns NUMERIC(5, 2), even for whole kilograms.
+        return format(weight.normalize(), "f")
 
 
 class ProfileUpdateRequest(BaseModel):

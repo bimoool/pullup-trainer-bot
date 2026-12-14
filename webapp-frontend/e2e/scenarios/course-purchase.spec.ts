@@ -134,3 +134,18 @@ test("Продление через экран подписки ждёт нов�
   await expect(page.getByText("До 2030-08-13")).toBeVisible();
   await expect(page.getByText("Доступ подтверждён.")).toBeVisible();
 });
+
+test("После пропущенного первого месяца повторная покупка не обещает отсрочку", async ({ page }) => {
+  await page.route("**/api/hello", (route) => route.fulfill({ json: {
+    name: "Test", onboarding_step: "baseline", is_admin: false, paid_course: true, purchase_required: true,
+  } }));
+  await page.route("**/api/subscription", (route) => route.fulfill({ json: {
+    is_onboarded: false, paid_course: true, can_purchase: true, baseline_required: true,
+    price_stars: 500, days: 30, has_access: false, expires_at: null,
+    activation_deadline_at: null, status: "expired", status_label: "Срок истёк",
+  } }));
+  await openAppAs(page, 900003);
+  await expect(page.getByRole("button", { name: "Продлить за 500 ⭐" })).toBeVisible();
+  await expect(page.getByText(/Срок начнётся сразу после оплаты/)).toBeVisible();
+  await expect(page.getByText(/На первый замер есть 14 дней/)).toHaveCount(0);
+});

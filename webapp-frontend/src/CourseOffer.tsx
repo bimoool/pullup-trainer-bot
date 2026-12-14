@@ -50,7 +50,7 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
   const [phase, setPhase] = useState<Phase>("ready");
   const [message, setMessage] = useState("");
   const [refreshing, setRefreshing] = useState(false);
-  const firstPurchase = subscription.baseline_required;
+  const firstPurchase = subscription.baseline_required && subscription.status !== "expired";
   const granted = hasCourse(subscription);
   const busy = refreshing || phase === "invoice" || phase === "checking";
   const botUrl = subscription.bot_url;
@@ -154,7 +154,9 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
                   ? "На первый замер есть 14 дней. С него начнутся 30 дней тренировок. Если отложишь замер дольше, отсчёт начнётся автоматически."
                   : subscription.has_access
                     ? "Новые дни добавятся к текущему сроку доступа."
-                    : "Доступ откроется сразу после оплаты."}</p>
+                    : subscription.baseline_required
+                      ? "Срок начнётся сразу после оплаты. Для первой тренировки нужен замер."
+                      : "Доступ откроется сразу после оплаты."}</p>
                 <p className="hint">Один платёж в Telegram Stars. Продление вручную на 30 дней.</p>
                 {phase !== "pending" && (
                   <button type="button" className="vs-primary" disabled={busy} onClick={() => void pay()}>

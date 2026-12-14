@@ -175,7 +175,20 @@ def test_b_c_aged_db_upgrade_and_converge_preserve_access_and_history(scratch_ds
     # прогона runtime-converge поднимаем схему до головы integration (#308), а колонку #305 добавляем только на время
     # прогона (как _todays_orm_columns.py).
     _alembic(scratch_dsn, "upgrade", "a7e2c5b9d1f4")
-    _run(_exec(scratch_dsn, "ALTER TABLE program_inclusions ADD COLUMN prescription_provenance jsonb"))
+    # This fixture deliberately stops before the later prescription backfill, which
+    # would change the historical block_b fingerprint. Supply only the columns the
+    # current ORM reads. The real upgrade to head is tested with a pending order.
+    _run(_exec(scratch_dsn, """
+        ALTER TABLE program_inclusions ADD COLUMN prescription_provenance jsonb;
+        ALTER TABLE users
+            ADD COLUMN paid_course boolean NOT NULL DEFAULT false,
+            ADD COLUMN activation_deadline_at timestamptz,
+            ADD COLUMN pending_days integer NOT NULL DEFAULT 0,
+            ADD COLUMN sales_consent_at timestamptz,
+            ADD COLUMN sales_stage integer NOT NULL DEFAULT 0,
+            ADD COLUMN sales_last_sent_at timestamptz,
+            ADD COLUMN sales_last_key varchar(100);
+    """))
     code, dry = asyncio.run(converge(False))
     assert code == 0 and dry["total_mutations"] > 0, dry
     assert _fingerprint(scratch_dsn) == before  # dry-run ничего не пишет

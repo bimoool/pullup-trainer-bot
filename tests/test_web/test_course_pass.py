@@ -87,7 +87,8 @@ async def test_missed_start_does_not_restore_time_or_move_previous_receipts(sess
     await service.activate(user.id, now=NOW + 51 * DAY)
     expired, current = await SubscriptionRepository(session).list_for_user(user.id)
     assert expired.ends_at == NOW + 44 * DAY
-    assert current.ends_at == user.subscription_expires_at == NOW + 81 * DAY
+    assert current.started_at == NOW + 50 * DAY
+    assert current.ends_at == user.subscription_expires_at == NOW + 80 * DAY
 
 
 async def test_direct_onboarding_and_course_gates(session, paid_user):
@@ -152,3 +153,20 @@ async def test_protocol_result_cannot_preempt_paid_baseline(session, paid_user):
     response = await _record(session, paid_user, protocol_id, 20, _day(-1))
     assert response.status_code == 402
     assert (await _protocols(session, paid_user))["Максимум подтягиваний"]["results_count"] == 0
+
+
+@pytest.mark.parametrize("old_source", [SubscriptionSource.STARS, SubscriptionSource.ADMIN_GRANT])
+async def test_repurchase_after_unmeasured_expiry_starts_immediately(session, paid_user, old_source):
+    service = CoursePassService(session)
+    await service.grant(paid_user.id, now=NOW, source=old_source, payment_reference="initial")
+    repurchase = NOW + 48 * DAY
+    assert not await service.is_first_pass(paid_user, now=repurchase)
+    await service.grant(paid_user.id, now=repurchase, source=SubscriptionSource.STARS, payment_reference="second")
+    assert paid_user.subscription_expires_at == repurchase + 30 * DAY
+    assert not SubscriptionService.is_entitled(paid_user, now=repurchase)
+    await service.activate(paid_user.id, now=repurchase + 10 * DAY)
+    assert SubscriptionService.is_entitled(paid_user, now=repurchase + 10 * DAY)
+    assert not SubscriptionService.is_entitled(paid_user, now=repurchase + 30 * DAY)
+    first, second = await SubscriptionRepository(session).list_for_user(paid_user.id)
+    assert first.ends_at == NOW + 44 * DAY
+    assert (second.started_at, second.ends_at) == (repurchase, repurchase + 30 * DAY)

@@ -27,13 +27,21 @@ class CoursePassService:
         """A reserved pass permits onboarding. Training still requires activation."""
         return entitled(user.subscription_status, user.subscription_expires_at, now=now)
 
+    async def _measurement_deadline(self, user: User, *, now: datetime) -> datetime | None:
+        if user.onboarding_completed_at or await self._baselines.get_latest_for_user(user.id):
+            return None
+        # An expired, unmeasured pass still counts as a first pass. Require the
+        # missing measurement, but start the new period at the time of payment.
+        if user.subscription_expires_at is not None or await self._history.get_latest_for_user(user.id):
+            return now
+        return now + timedelta(days=ACTIVATION_WINDOW_DAYS)
+
     async def is_first_pass(self, user: User, *, now: datetime) -> bool:
         """Show the activation window only if the purchase will actually reserve it."""
-        return (
-            not self.has_access_or_reserved(user, now=now)
-            and user.onboarding_completed_at is None
-            and await self._baselines.get_latest_for_user(user.id) is None
-        )
+        if self.has_access_or_reserved(user, now=now):
+            return False
+        deadline = await self._measurement_deadline(user, now=now)
+        return deadline is not None and deadline > now
 
     async def grant(
         self,
@@ -57,8 +65,8 @@ class CoursePassService:
         if self.has_access_or_reserved(user, now=now):
             deadline = user.activation_deadline_at
             pending_days = user.pending_days
-        elif await self.is_first_pass(user, now=now):
-            deadline = now + timedelta(days=ACTIVATION_WINDOW_DAYS)
+        else:
+            deadline = await self._measurement_deadline(user, now=now)
 
         user = await self._subscriptions.extend(
             user_id,

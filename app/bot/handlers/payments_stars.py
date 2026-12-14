@@ -160,6 +160,8 @@ async def handle_successful_payment(message: Message, session: AsyncSession) -> 
             f"Оплата прошла. У тебя {user.pending_days} дней тренировок. "
             f"Сделай первый замер, когда будешь готов. Срок начнётся с замера или {deadline}."
         )
+        if user.activation_deadline_at <= datetime.now(UTC):
+            confirmation = "Оплата прошла. Срок уже идёт. Сделай замер, чтобы получить первую тренировку."
         markup = InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="Начать замер", callback_data="course_measure")]

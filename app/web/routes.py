@@ -1401,8 +1401,8 @@ async def get_subscription(
         price_rub=None if course else SUBSCRIPTION_PRICE_RUB,
         days=SUBSCRIPTION_DAYS,
         pricing_text_html=(
-            f"Разовая оплата — {COURSE_PRICE_XTR} ⭐. 30 дней с первого замера или через 14 дней после покупки, "
-            "что наступит раньше. Продление добавляет 30 дней. Поддержка — /paysupport."
+            f"Разовая оплата — {COURSE_PRICE_XTR} ⭐. Первый доступ на 30 дней с замера или через 14 дней после покупки, "
+            "что наступит раньше. Продление добавляет 30 дней без отсрочки. Поддержка — /paysupport."
             if course else texts.PRICING_TEXT
         ),
         robokassa_available=not course and _robokassa_available(),
