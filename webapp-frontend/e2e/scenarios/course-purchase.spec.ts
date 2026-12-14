@@ -25,7 +25,7 @@ async function openOffer(page: Page, { native = false, late = false } = {}) {
     return route.fulfill({ json: { payment_url: invoiceUrl } });
   });
   await page.route("**/api/profile/timezone-options", (route) => route.fulfill({ json: { options: [] } }));
-  await openAppAs(page, 910510, { backButton: native });
+  await openAppAs(page, 900001, { backButton: native });
   const buy = page.getByRole("button", { name: "Купить за 500 ⭐" });
   await expect(buy).toBeVisible();
   await expect(page.getByText(/Продление вручную/)).toBeVisible();
@@ -118,7 +118,7 @@ test("Продление через экран подписки ждёт нов�
     price_stars: 500, days: 30, has_access: true, expires_at: expires, status_label: "До " + expires,
   } }));
   await page.route("**/api/subscription/stars", (route) => route.fulfill({ json: { payment_url: invoiceUrl } }));
-  await openAppAs(page, 910511);
+  await openAppAs(page, 900003);
   await expect(page.getByText("Привет, Test!")).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("pullup:subscription-required", {
     detail: { message: null, openScreen: true },
