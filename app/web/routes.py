@@ -34,6 +34,7 @@ from app.db.repositories.elective_workouts import ElectiveWorkoutRepository
 from app.db.repositories.equipment_items import EquipmentItemRepository
 from app.db.repositories.leaderboard import LeaderboardRepository
 from app.db.repositories.training_sessions import TrainingSessionRepository
+from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.db.repositories.users import UserRepository
 from app.db.repositories.workout_drafts import WorkoutDraftRepository
 from app.db.repositories.workout_sets import WorkoutSetRepository
@@ -1395,7 +1396,10 @@ async def get_subscription(
         )
     if course:
         course["can_purchase"] = settings.paid_course_enabled and (
-            user is None or StarsService.can_purchase(user, now=datetime.now(UTC))
+            user is None or (
+                StarsService.can_purchase(user, now=datetime.now(UTC))
+                and not await PendingPaymentRepository(session).open_robokassa_order(user.id)
+            )
         )
         if user and user.return_offer_at:
             course["returning_member"] = True
@@ -1431,7 +1435,10 @@ async def pay_course(
     if not settings.paid_course_enabled:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Course sales unavailable")
     user = await UserRepository(session).get_or_register(init_data.user.id)
-    if not user.paid_course or not StarsService.can_purchase(user, now=datetime.now(UTC)):
+    if (
+        not user.paid_course or not StarsService.can_purchase(user, now=datetime.now(UTC))
+        or await PendingPaymentRepository(session).open_robokassa_order(user.id)
+    ):
         raise HTTPException(status.HTTP_409_CONFLICT, "Check current subscription")
     try:
         async with Bot(token=settings.bot_token) as bot:

@@ -20,6 +20,7 @@ from app.bot.keyboards import cancel_keyboard, payment_link_keyboard
 from app.bot.states import FeedbackStates
 from app.config import settings
 from app.db.models import User
+from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.db.repositories.users import UserRepository
 from app.domain.constants import COURSE_PRICE_XTR, SUBSCRIPTION_DAYS
 from app.services.course_pass import CoursePassService
@@ -64,6 +65,27 @@ async def create_course_invoice(bot: Bot, user: User, session: AsyncSession) -> 
     )
 
 
+@router.callback_query(F.data == "course_methods", F.message.chat.type == "private")
+async def course_methods(callback: CallbackQuery, session: AsyncSession) -> None:
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if (
+        user is None or callback.message.chat.id != user.telegram_id
+        or not settings.paid_course_enabled or not user.paid_course
+        or not StarsService.can_purchase(user, now=datetime.now(UTC))
+    ):
+        await callback.answer("Проверь свой доступ через /start.", show_alert=True)
+        return
+    if await PendingPaymentRepository(session).open_robokassa_order(user.id):
+        await callback.answer("Платёж ещё проверяется. Повторно платить не нужно.", show_alert=True)
+        return
+    button = InlineKeyboardButton(text=f"Оплатить {COURSE_PRICE_XTR} ⭐", callback_data="pay_course")
+    await callback.message.answer(
+        f"В Telegram можно оплатить 30 дней за {COURSE_PRICE_XTR} Stars. Без автопродления.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data.in_({"pay_stars", "pay_course"}), F.message.chat.type == "private")
 async def handle_pay_stars(callback: CallbackQuery, session: AsyncSession) -> None:
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
@@ -76,6 +98,9 @@ async def handle_pay_stars(callback: CallbackQuery, session: AsyncSession) -> No
     if user.paid_course:
         if not settings.paid_course_enabled:
             await callback.answer("Оплата курса временно недоступна.", show_alert=True)
+            return
+        if await PendingPaymentRepository(session).open_robokassa_order(user.id):
+            await callback.answer("Платёж ещё проверяется. Повторно платить не нужно.", show_alert=True)
             return
         try:
             link = await create_course_invoice(callback.bot, user, session)

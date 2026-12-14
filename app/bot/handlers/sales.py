@@ -13,7 +13,6 @@ from app.db.repositories.baselines import BaselineRepository
 from app.db.repositories.grants import GrantRepository
 from app.db.repositories.sales import SalesRepository
 from app.db.repositories.users import UserRepository
-from app.domain.constants import COURSE_PRICE_XTR
 from app.services.sales import Action, grant_available, local_date, return_offer, return_start
 from app.services.subscription import entitled
 
@@ -21,8 +20,7 @@ router = Router()
 
 OFFER = (
     "💪 <b>Месяц подтягиваний с Турникмэном</b>\n\n"
-    f"Стартовая цена — <b>{COURSE_PRICE_XTR} ⭐ за 30 дней</b>. "
-    "Один платёж без автопродления. Планируемая цена после запуска — 1 500 ⭐.\n\n"
+    "30 дней тренировок. Один платёж без автопродления.\n\n"
     "Две основные тренировки в неделю. Турникмэн подберёт подходы под твой уровень, "
     "отмерит отдых и пересчитает нагрузку по результатам. "
     "В зависимости от уровня понадобится резина или дополнительный вес.\n\n"
@@ -33,7 +31,7 @@ OFFER = (
 
 def keyboard(actions: list[Action], *, enabled: bool) -> InlineKeyboardMarkup:
     labels = {
-        Action.BUY: f"Купить 30 дней · {COURSE_PRICE_XTR} ⭐",
+        Action.BUY: "Условия оплаты",
         Action.MEASURE: "Сделать замер",
         Action.GRANT: "Подать заявку на грант",
     }
@@ -113,7 +111,7 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
         await _show(
             message,
             user,
-            f"Доступ закончился. Ещё 30 дней за {COURSE_PRICE_XTR} ⭐ без автопродления.",
+            "Доступ закончился. Можно продлить ещё на 30 дней без автопродления.",
             [Action.BUY],
         )
     else:

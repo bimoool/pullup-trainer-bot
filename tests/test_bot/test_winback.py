@@ -96,11 +96,11 @@ async def test_personal_offer_and_history(bot, dispatcher, session, former, coho
     elif history == "onboarded":
         former.onboarding_completed_at = now - DAY
     offer = await offers(bot, dispatcher, session, former)
-    assert callbacks(offer) == ["pay_course", "sales_on"]
+    assert callbacks(offer) == ["course_methods", "sales_on"]
     expected = "первой тренировки" if cohort == "unstarted" else "История"
     assert expected in offer.text
-    assert "500 ⭐" in offer.text and "1 500 ⭐" in offer.text
-    assert "990 ₽" in offer.text and "3 000 ₽" in offer.text and "ориентир" in offer.text
+    assert "⭐" not in offer.text and "₽" not in offer.text
+    assert "30 дней" in offer.text and "без автопродления" in offer.text
     assert "14 дней" not in offer.text
     assert ("сразу после оплаты" in offer.text) == (history is not None)
     assert ("в счёте до оплаты" in offer.text) == (history is None)
@@ -118,7 +118,7 @@ async def test_no_buy_or_grant_during_existing_access(
     former.subscription_expires_at = None if permanent else now + DAY
     former.sales_consent_at = now - 2 * DAY
     note = await offers(bot, dispatcher, session, former)
-    assert not {"pay_course", "grant_apply"}.intersection(callbacks(note))
+    assert not {"course_methods", "grant_apply"}.intersection(callbacks(note))
     assert "⭐" not in note.text
     assert not grant_available(former, now)
     assert scheduled_notice(former, now) is None
@@ -138,10 +138,11 @@ async def test_winback_starts_after_latest_boundary_only_once(bot, session, form
         await send_sales_messages(bot, session=session, now=START + day * DAY)
         assert len(messages(bot)) == sum(day >= stage for stage in [1, 3, 6])
     notes = messages(bot)
-    assert [callbacks(note)[0] for note in notes] == ["pay_course", "pay_course", "grant_apply"]
+    assert [callbacks(note)[0] for note in notes] == ["course_methods", "course_methods", "grant_apply"]
     assert all("14 дней" not in note.text for note in notes)
     assert ("историю" in notes[0].text) == (cohort == "returning")
-    assert "автор" in notes[0].text and "990 ₽" in notes[0].text and "3 000 ₽" in notes[0].text
+    assert "автор" in notes[0].text and "30 дней" in notes[0].text
+    assert all("⭐" not in n.text and "₽" not in n.text for n in notes)
     assert "абзац" in notes[2].text
     assert scheduled_notice(former, START + 10 * DAY) is None
 
@@ -159,7 +160,7 @@ async def test_manual_grant_after_six_days_even_without_consent(
     assert not grant_available(former, now - timedelta(seconds=1))
     assert grant_available(former, now)
     assert callbacks(await offers(bot, dispatcher, session, former)) == [
-        "pay_course",
+        "course_methods",
         "grant_apply",
         "sales_on",
     ]

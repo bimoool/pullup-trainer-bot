@@ -47,6 +47,7 @@ function openBot(url: string) {
 
 export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
   const [subscription, setSubscription] = useState(initial);
+  const [methodsOpen, setMethodsOpen] = useState(false);
   const [phase, setPhase] = useState<Phase>("ready");
   const [message, setMessage] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -150,10 +151,7 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
             {!subscription.can_purchase && !granted && <p>Покупка временно недоступна.</p>}
             {subscription.can_purchase && subscription.price_stars != null && phase !== "confirmed" && (
               <>
-                <p className="course-price">{subscription.price_stars} ⭐ за {subscription.days} дней</p>
-                {(firstPurchase || returning) && subscription.price_stars === 500 && (
-                  <p className="hint">Планируемая цена после запуска — 1 500 ⭐.</p>
-                )}
+                <p className="course-price">{subscription.days} дней тренировок</p>
                 <p>{firstPurchase
                   ? "На первый замер есть 14 дней. С него начнутся 30 дней тренировок. Если отложишь замер дольше, отсчёт начнётся автоматически."
                   : subscription.has_access
@@ -161,8 +159,13 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
                     : subscription.baseline_required
                       ? "Срок начнётся сразу после оплаты. Для первой тренировки нужен замер."
                       : "Доступ откроется сразу после оплаты."}</p>
-                <p className="hint">Один платёж в Telegram Stars. Продление вручную на 30 дней.</p>
-                {phase !== "pending" && (
+                <p className="hint">Один платёж. Продление вручную на 30 дней.</p>
+                {!methodsOpen && (
+                  <button type="button" className="vs-secondary" onClick={() => setMethodsOpen(true)}>
+                    Условия оплаты
+                  </button>
+                )}
+                {methodsOpen && phase !== "pending" && (
                   <button type="button" className="vs-primary" disabled={busy} onClick={() => void pay()}>
                     {firstPurchase || returning ? "Купить" : "Продлить"} за {subscription.price_stars} ⭐
                   </button>

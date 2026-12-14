@@ -26,6 +26,8 @@ async function openOffer(page: Page, { native = false, late = false } = {}) {
   });
   await page.route("**/api/profile/timezone-options", (route) => route.fulfill({ json: { options: [] } }));
   await openAppAs(page, 900001, { backButton: native });
+  await expect(page.getByText(/⭐/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Условия оплаты" }).click();
   const buy = page.getByRole("button", { name: "Купить за 500 ⭐" });
   await expect(buy).toBeVisible();
   await expect(page.getByText(/Продление вручную/)).toBeVisible();
@@ -136,6 +138,8 @@ test("После паузы видны условия возврата и сох
   } }));
   await openMemberSubscription(page);
   await expect(page.getByText(/история сохранена/)).toBeVisible();
+  await expect(page.getByText(/⭐/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Условия оплаты" }).click();
   await expect(page.getByRole("button", { name: "Купить за 500 ⭐" })).toBeVisible();
   await expect(page.getByText(/На первый замер/)).toHaveCount(0);
 });
@@ -148,6 +152,8 @@ test("Продление через экран подписки ждёт нов�
   } }));
   await page.route("**/api/subscription/stars", (route) => route.fulfill({ json: { payment_url: invoiceUrl } }));
   await openMemberSubscription(page);
+  await expect(page.getByText(/⭐/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Условия оплаты" }).click();
   const renew = page.getByRole("button", { name: "Продлить за 500 ⭐" });
   await expect(page.getByText(/Новые дни добавятся/)).toBeVisible();
   await expect(page.getByText(/На первый замер/)).toHaveCount(0);
@@ -170,6 +176,8 @@ test("После пропущенного первого месяца повто
     activation_deadline_at: null, status: "expired", status_label: "Срок истёк",
   } }));
   await openAppAs(page, 900003);
+  await expect(page.getByText(/⭐/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Условия оплаты" }).click();
   await expect(page.getByRole("button", { name: "Продлить за 500 ⭐" })).toBeVisible();
   await expect(page.getByText(/Срок начнётся сразу после оплаты/)).toBeVisible();
   await expect(page.getByText(/На первый замер есть 14 дней/)).toHaveCount(0);

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Турникмэн · 30 дней тренировок</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101915;color:#f5fff7;font:17px/1.5 system-ui,sans-serif}
+main{width:min(100%,520px);margin:5vh auto;padding:24px}header{font-weight:800;letter-spacing:.13em;color:#bbfc67}
+h1{font-size:clamp(34px,8vw,52px);line-height:1.04;letter-spacing:-.04em}
+section{padding:22px;border-radius:22px;background:#1f3029;margin:24px 0}
+strong{font-size:36px}small{color:#c4d2c9;display:block;font-size:15px}
+button{color:#0a1a0d;background:#bbfc67;border:none;border-radius:14px;font:inherit;font-weight:700;width:100%;padding:16px;cursor:pointer}
+button:disabled{opacity:.6}p{margin:16px 0}#status{white-space:pre-line}
+</style>
+<main>
+<header>ТУРНИКМЭН</header>
+<h1>Месяц подтягиваний</h1>
+<p>Две основные тренировки в неделю. Программа подберёт нагрузку, покажет подходы и отмерит отдых.</p>
+<section>
+<strong>__PRICE__ ₽</strong> за 30 дней
+<small>Один платёж через Робокассу. Без автопродления.<br>После запуска планируем цену 3 000 ₽.</small>
+<p>Если это твой первый доступ и замера ещё нет, у тебя есть 14 дней на старт. При продлении все оплаченные дни сохранятся.</p>
+<p id="status" role="status">Войди с тем же аккаунтом Telegram, чтобы проверить доступ и условия до оплаты. Вход бесплатный.</p>
+<button hidden id="pay" type="button">Оплатить __PRICE__ ₽</button>
+<script>
+const statusLine = document.getElementById("status");
+const pay = document.getElementById("pay");
+let loginData, action;
+async function checkout() {
+  pay.disabled = true;
+  try {
+    const response = await fetch("/checkout", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({login:loginData, action})
+    });
+    if(!response.ok) throw new Error();
+    const offer = await response.json();
+    if(offer.url) {
+      if(new URL(offer.url).origin !== "https://auth.robokassa.ru") throw new Error();
+      location.assign(offer.url);
+      return;
+    }
+    statusLine.textContent = offer.terms;
+    action = offer.action;
+    pay.hidden = !action;
+    pay.textContent = action?.startsWith("resume-") ? "Вернуться к счёту на __PRICE__ ₽" : "Оплатить __PRICE__ ₽";
+    pay.disabled = false;
+  } catch {
+    pay.hidden = true;
+    statusLine.textContent = "Не удалось проверить заказ. Обнови страницу и войди снова. Если уже оплатил, дождись подтверждения.";
+  }
+}
+function signedIn(user) {
+  loginData = user;
+  action = null;
+  document.getElementById("login").hidden = true;
+  statusLine.textContent = "Проверяем доступ…";
+  checkout();
+}
+pay.addEventListener("click", checkout);
+</script>
+<div id="login"><script async src="https://telegram.org/js/telegram-widget.js?22"
+ data-telegram-login="__BOT__" data-size="large" data-onauth="signedIn(user)" data-lang="ru"></script></div>
+</section>
+<small>После оплаты открой @__BOT__ в Telegram и нажми «Старт». Проверка платежа обычно занимает до пяти минут. Помощь с оплатой в боте — /paysupport.</small>
+</main>
+</html>

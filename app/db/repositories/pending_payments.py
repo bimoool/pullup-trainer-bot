@@ -29,6 +29,20 @@ class PendingPaymentRepository:
         result = await self._session.execute(query.order_by(PendingPayment.created_at))
         return list(result.scalars().all())
 
+    async def open_robokassa_order(self, user_id: int) -> PendingPayment | None:
+        """Caller holds the user lock. Do not lock an order in reverse order here."""
+        return await self._session.scalar(
+            select(PendingPayment)
+            .where(
+                PendingPayment.user_id == user_id,
+                PendingPayment.provider == PendingPaymentProvider.ROBOKASSA,
+                PendingPayment.status == PendingPaymentStatus.PENDING,
+            )
+            .order_by(PendingPayment.id)
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+
     async def pending_for_update(self, payment_id: int) -> PendingPayment | None:
         """A concurrent poll may have resolved the same order during the network call."""
         return await self._session.scalar(

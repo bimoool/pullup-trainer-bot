@@ -7,7 +7,7 @@ from enum import StrEnum
 from app.bot.timezones import resolve_timezone
 from app.config import settings
 from app.db.models import SubscriptionStatus, User
-from app.domain.constants import COURSE_PRICE_XTR, SUBSCRIPTION_DAYS
+from app.domain.constants import SUBSCRIPTION_DAYS
 from app.services.subscription import entitled
 
 GRANT_DELAY = timedelta(days=6)
@@ -15,7 +15,7 @@ DAY = timedelta(days=1)
 
 
 class Action(StrEnum):
-    BUY = "pay_course"
+    BUY = "course_methods"
     MEASURE = "course_measure"
     GRANT = "grant_apply"
 
@@ -74,9 +74,7 @@ def return_offer(user: User, *, measured: bool) -> str:
         "Хочу попробовать другой подход. Когда вкладываешь свои деньги, "
         "бывает проще найти время на занятия. А твоя оплата помогает мне "
         "оплачивать сервер и развивать Турникмэна.\n\n"
-        f"Для тебя сейчас <b>{COURSE_PRICE_XTR} ⭐ за 30 дней</b>, ориентир 990 ₽. "
-        "Потом планирую 1 500 ⭐, около 3 000 ₽. "
-        "Точная стоимость звёзд зависит от способа пополнения.\n\n"
+        "<b>30 дней тренировок</b> с планом под твой уровень.\n\n"
         f"Один платёж без автопродления. {timing}"
     )
 
@@ -124,12 +122,10 @@ def _winback(user: User, now: datetime) -> Notice | None:
             f"Привет, я автор Турникмэна. {prompt}\n\n"
             "Бесплатное занятие легко отложить. Иногда оплаченный месяц помогает придерживаться плана. "
             "А мне твоя поддержка помогает содержать сервер и развивать бота.\n\n"
-            f"Для тебя 30 дней за {COURSE_PRICE_XTR} ⭐ (ориентир 990 ₽). "
-            "Позже планирую 1 500 ⭐ (около 3 000 ₽). Цена пополнения зависит от способа покупки. "
-            "Без автопродления."
+            "Возвращайся на 30 дней без автопродления."
         )
     else:
-        text = f"{prompt}\n\n30 дней за {COURSE_PRICE_XTR} ⭐ одним платежом без автопродления."
+        text = f"{prompt}\n\n30 дней одним платежом без автопродления."
     return Notice(
         f"winback_{user.course_cohort}_{stage}",
         text,
@@ -160,7 +156,6 @@ def _intro(user: User, now: datetime) -> Notice | None:
             "schedule",
             "Какие два дня на этой неделе ты мог бы выделить на турник? "
             "Поставь их в календарь с двумя полными днями отдыха между занятиями.\n\n"
-            f"Месяц с Турникмэном стоит {COURSE_PRICE_XTR} ⭐. "
             "Купить можно сегодня и сделать первый замер позже. "
             "Твои 30 дней начнутся с замера или через 14 дней после оплаты, что наступит раньше.",
             Action.BUY,
@@ -173,7 +168,7 @@ def _intro(user: User, now: datetime) -> Notice | None:
             "Начни с двух тренировок в неделю. Турникмэн подберёт нагрузку на силу и объём, "
             "покажет подходы и отмерит отдых. "
             "Запиши, как справился, и получишь цель на следующий раз.\n\n"
-            f"30 дней за {COURSE_PRICE_XTR} ⭐ одним платежом. На первый замер есть 14 дней.",
+            "30 дней одним платежом. На первый замер есть 14 дней.",
             Action.BUY,
             stage=1,
         )
@@ -241,7 +236,7 @@ def scheduled_notice(user: User, now: datetime) -> Notice | None:
         return Notice(
             f"renew:{expires.isoformat()}",
             f"Доступ к программе до {local_date(user, expires)}. "
-            f"Хочешь продолжить тренировки? Ещё {SUBSCRIPTION_DAYS} дней за {COURSE_PRICE_XTR} ⭐. "
+            f"Хочешь продолжить тренировки? Ещё {SUBSCRIPTION_DAYS} дней. "
             "Оставшиеся дни сохранятся.",
             Action.BUY,
         )
@@ -249,7 +244,7 @@ def scheduled_notice(user: User, now: datetime) -> Notice | None:
         return Notice(
             f"return:{expires.isoformat()}",
             "Месяц закончился. Снова есть время для турника? "
-            f"Открой программу ещё на {SUBSCRIPTION_DAYS} дней за {COURSE_PRICE_XTR} ⭐.",
+            f"Открой программу ещё на {SUBSCRIPTION_DAYS} дней.",
             Action.BUY,
         )
     return None

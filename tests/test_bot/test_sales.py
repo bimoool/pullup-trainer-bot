@@ -57,7 +57,7 @@ async def test_sales_requires_consent_and_can_stop_from_any_message(bot, dispatc
     lead.sales_consent_at = START
     await session.commit()
     await tick(bot, session, 1)
-    assert callbacks(messages(bot)[-1]) == ["pay_course", "sales_off"]
+    assert callbacks(messages(bot)[-1]) == ["course_methods", "sales_off"]
     await dispatcher.feed_update(
         bot, make_callback_update(telegram_id=lead.telegram_id, data="sales_off"), session=session
     )
@@ -75,7 +75,7 @@ async def test_sales_schedule_grant_and_no_replay(bot, session, lead):
     assert all("sales_off" in callbacks(note) for note in notes)
     assert "grant_apply" not in callbacks(notes[1])
     assert "grant_apply" in callbacks(notes[2])
-    assert str(COURSE_PRICE_XTR) in notes[0].text
+    assert all(str(COURSE_PRICE_XTR) not in note.text and "⭐" not in note.text for note in notes)
     assert "абзац" in notes[2].text
 
 
@@ -131,7 +131,7 @@ async def test_purchase_replaces_sales_with_measurement_and_renewal(bot, session
     for day in (14, 30, 40, 41, 42, 43, 45, 50):
         await tick(bot, session, day)
     assert len(messages(bot)) == 5
-    assert all(callbacks(note) == ["pay_course", "sales_off"] for note in messages(bot)[-2:])
+    assert all(callbacks(note) == ["course_methods", "sales_off"] for note in messages(bot)[-2:])
 
 
 @pytest.mark.parametrize("error", [TelegramNetworkError, TelegramForbiddenError])
@@ -187,7 +187,7 @@ async def test_start_offers_immediate_purchase_and_changes_keyboard(bot, dispatc
     await dispatcher.feed_update(bot, Update(update_id=22, message=incoming), session=session)
     assert len(messages(bot)) == 1
     offer = messages(bot)[0]
-    assert callbacks(offer) == ["pay_course", "sales_on"]
+    assert callbacks(offer) == ["course_methods", "sales_on"]
     assert "14 дней" in offer.text and "без автопродления" in offer.text
     change = make_callback_update(telegram_id=lead.telegram_id, data="sales_on")
     callback = change.callback_query
@@ -197,7 +197,7 @@ async def test_start_offers_immediate_purchase_and_changes_keyboard(bot, dispatc
     )
     await dispatcher.feed_update(bot, change, session=session)
     update = next(m for m in bot.session.sent_methods if isinstance(m, EditMessageReplyMarkup))
-    assert callbacks(update) == ["pay_course", "sales_off"]
+    assert callbacks(update) == ["course_methods", "sales_off"]
 
 
 async def test_failure_does_not_stop_next_recipient(bot, session, lead, monkeypatch):
@@ -256,7 +256,7 @@ async def test_access_deadline_can_pass_before_measurement(bot, session, lead):
         await tick(bot, session, day)
     assert len(messages(bot)) == 4
     assert "Срок программы уже идёт" in messages(bot)[2].text
-    assert callbacks(messages(bot)[-1]) == ["pay_course", "sales_off"]
+    assert callbacks(messages(bot)[-1]) == ["course_methods", "sales_off"]
     assert "14 дней" not in messages(bot)[-1].text
 
 
@@ -272,7 +272,7 @@ async def test_rolling_limit_covers_multiple_stages(bot, session, lead):
     assert len(messages(bot)) == 4
 
 
-@pytest.mark.parametrize("command", ["/start", "/cancel", "/paysupport", "pricing_info", "pay_course"])
+@pytest.mark.parametrize("command", ["/start", "/cancel", "/paysupport", "pricing_info", "course_methods", "pay_course"])
 async def test_group_never_receives_private_grant_or_payment_details(
     session, dispatcher, lead, bot, command, monkeypatch
 ):

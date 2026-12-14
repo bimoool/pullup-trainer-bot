@@ -62,6 +62,17 @@ def invoice(monkeypatch, bot):
     return method
 
 
+async def test_only_explicit_stars_choice_creates_invoice(dispatcher, bot, session, user, invoice):
+    user.paid_course = True
+    await session.commit()
+    update = make_callback_update(telegram_id=user.telegram_id, data="course_methods")
+    await dispatcher.feed_update(bot, update, session=session)
+    invoice.assert_not_awaited()
+    message = next(method for method in bot.session.sent_methods if isinstance(method, SendMessage))
+    button = message.reply_markup.inline_keyboard[0][0]
+    assert button.callback_data == "pay_course" and "500 ⭐" in button.text
+
+
 @pytest.mark.parametrize("button", ["pay_course", "pay_stars"])
 async def test_new_user_pays_once_before_measurement(
     dispatcher, bot, session, user, invoice, monkeypatch, button

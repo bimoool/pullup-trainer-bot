@@ -81,4 +81,4 @@ async def test_reserved_course_redirects_old_buttons_to_measurement(session, use
         for row in method.reply_markup.inline_keyboard
         for action in row
     }
-    assert "course_measure" in actions and "pay_course" not in actions
+    assert "course_measure" in actions and not {"pay_course", "course_methods"}.intersection(actions)

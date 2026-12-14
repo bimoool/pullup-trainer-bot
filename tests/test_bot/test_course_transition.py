@@ -115,8 +115,8 @@ async def test_retained_no_pitches_and_lapsed_get_author_offer(session, original
         if member is active:
             assert messages(bot) and all("⭐" not in msg.text for msg in messages(bot))
         else:
-            assert "pay_course" in callbacks(messages(bot)[0])
-            assert "990" in messages(bot)[0].text
+            assert "course_methods" in callbacks(messages(bot)[0])
+            assert "⭐" not in messages(bot)[0].text and "30 дней" in messages(bot)[0].text
     response = await _get_subscription(session, lapsed.telegram_id)
     assert response["returning_member"] and response["can_purchase"] and not response["has_access"]
 

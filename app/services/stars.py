@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Event, SubscriptionSource, User
 from app.db.repositories.events import EventRepository
 from app.db.repositories.grants import GrantRepository
+from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.db.repositories.subscriptions import SubscriptionRepository
 from app.db.repositories.users import UserRepository
 from app.domain.constants import COURSE_PRICE_XTR, SUBSCRIPTION_DAYS
@@ -25,6 +26,7 @@ class StarsService:
         self._users = UserRepository(session)
         self._subscriptions = SubscriptionService(session)
         self._history = SubscriptionRepository(session)
+        self._pending = PendingPaymentRepository(session)
         self._courses = CoursePassService(session)
         self._grants = GrantRepository(session)
 
@@ -104,6 +106,8 @@ class StarsService:
         if invoice is None or invoice.payload.get(
             "previous_period"
         ) != await self._current_period_id(user):
+            return False
+        if await self._pending.open_robokassa_order(user.id):
             return False
         if await self._events.course_checkout_in_progress(
             user.id, since=now - CHECKOUT_RESERVATION

@@ -11,14 +11,18 @@ import aiohttp
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import PendingPayment, PendingPaymentProvider, SubscriptionSource
+from app.db.repositories.events import EventRepository
 from app.db.repositories.grants import GrantRepository
 from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.diagnostics import safe_exception_trace
 from app.domain.constants import SUBSCRIPTION_DAYS, SUBSCRIPTION_DESCRIPTION, SUBSCRIPTION_PRICE_RUB
+from app.services.course_pass import CoursePassService
 from app.services.subscription import SubscriptionService
 
 logger = logging.getLogger(__name__)
 
+# Internal discriminator only. Robokassa receives the numeric pending_payments.id.
+COURSE_ORDER_PREFIX = "course:"
 ROBOKASSA_PAYMENT_URL = "https://auth.robokassa.ru/Merchant/Index.aspx"
 # OpStateExt — официально документированный метод (docs.robokassa.ru/opstate);
 # подтверждено живым запросом на активном магазине, что старый "/OpState"
@@ -195,6 +199,28 @@ class RobokassaService:
             out_sum=f"{amount_rub:.2f}", inv_id=payment.id, description=description,
         )
 
+    async def course_link(self, user_id: int, pending: PendingPayment | None) -> str:
+        """Only for the standalone shop after checking access under the user lock."""
+        if pending is None:
+            pending = await self._pending_payments.create(
+                user_id=user_id, provider=PendingPaymentProvider.ROBOKASSA, external_order_id="",
+                days=SUBSCRIPTION_DAYS, amount_rub=SUBSCRIPTION_PRICE_RUB,
+            )
+            await self._pending_payments.set_external_order_id(
+                pending.id, f"{COURSE_ORDER_PREFIX}{pending.id}"
+            )
+        elif (
+            pending.user_id != user_id
+            or pending.external_order_id != f"{COURSE_ORDER_PREFIX}{pending.id}"
+            or pending.amount_rub != SUBSCRIPTION_PRICE_RUB
+            or pending.days != SUBSCRIPTION_DAYS
+        ):
+            raise ValueError("Incompatible pending order")
+        return self._client.build_payment_url(
+            out_sum=f"{pending.amount_rub:.2f}", inv_id=pending.id,
+            description=f"Турникмэн · {pending.days} дней тренировок",
+        )
+
     async def sync_pending_payments(
         self,
         *,
@@ -211,8 +237,14 @@ class RobokassaService:
         confirmed = 0
         for payment in await self._pending_payments.list_pending(PendingPaymentProvider.ROBOKASSA):
             try:
+                course = payment.external_order_id.startswith(COURSE_ORDER_PREFIX)
+                invoice_id = payment.external_order_id.removeprefix(COURSE_ORDER_PREFIX)
+                if course and (
+                    invoice_id != str(payment.id) or not payment.amount_rub or payment.days != SUBSCRIPTION_DAYS
+                ):
+                    raise ValueError("Invalid course order")
                 status = await self._client.get_operation_state(
-                    int(payment.external_order_id), expected_rub=payment.amount_rub
+                    int(invoice_id), expected_rub=payment.amount_rub
                 )
             except (RobokassaAPIError, aiohttp.ClientError, TimeoutError, ValueError, ElementTree.ParseError) as exception:
                 logger.warning("robokassa: не удалось проверить статус платежа %s; %s", payment.id, safe_exception_trace(exception))
@@ -226,13 +258,23 @@ class RobokassaService:
                 await self._pending_payments.mark_failed(order.id, resolved_at=now)
                 await self._session.commit()
                 continue
-            await self._subscriptions.extend(
-                order.user_id,
-                now=now,
-                days=order.days,
-                source=SubscriptionSource.ROBOKASSA,
-                payment_reference=order.external_order_id,
-            )
+            if course:
+                await CoursePassService(self._session).grant(
+                    order.user_id, now=now, source=SubscriptionSource.ROBOKASSA,
+                    payment_reference=invoice_id,
+                )
+                await EventRepository(self._session).create(
+                    user_id=order.user_id, event_type="course_invoice_paid",
+                    payload={"provider": "robokassa", "amount_rub": order.amount_rub},
+                )
+            else:
+                await self._subscriptions.extend(
+                    order.user_id,
+                    now=now,
+                    days=order.days,
+                    source=SubscriptionSource.ROBOKASSA,
+                    payment_reference=order.external_order_id,
+                )
             await GrantRepository(self._session).mark_paid(order.user_id, now=now)
             await self._pending_payments.mark_confirmed(order.id, resolved_at=now)
             # A later order or a Telegram failure must not roll back this payment.

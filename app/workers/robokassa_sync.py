@@ -11,7 +11,7 @@ from app.db.base import async_session_factory
 from app.db.models import PendingPayment
 from app.db.repositories.users import UserRepository
 from app.diagnostics import safe_exception_trace
-from app.services.robokassa import RobokassaClient, RobokassaService
+from app.services.robokassa import COURSE_ORDER_PREFIX, RobokassaClient, RobokassaService
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,15 @@ async def sync_robokassa_payments(bot: Bot) -> None:
             if user is None:
                 return
             try:
-                await bot.send_message(user.telegram_id, texts.CARD_PAYMENT_CONFIRMED)
+                message = texts.CARD_PAYMENT_CONFIRMED
+                if payment.external_order_id.startswith(COURSE_ORDER_PREFIX):
+                    message = (
+                        "Оплата подтверждена. На первый замер есть 14 дней. Срок в 30 дней начнётся "
+                        "с замера или автоматически через 14 дней после оплаты. Открыть курс — /start."
+                        if user.activation_deadline_at and user.activation_deadline_at > datetime.now(UTC)
+                        else "Оплата подтверждена. Добавили 30 дней тренировок. Открыть курс — /start."
+                    )
+                await bot.send_message(user.telegram_id, message)
             except (TelegramAPIError, TimeoutError) as exception:
                 logger.warning("robokassa_sync: notification failed; %s", safe_exception_trace(exception))
             else:

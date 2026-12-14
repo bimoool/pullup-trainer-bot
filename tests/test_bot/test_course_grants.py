@@ -237,4 +237,4 @@ async def test_pending_applicant_can_still_buy_in_private_chat(session, applican
     await session.commit()
     [pending] = await feed(applicant.telegram_id, text="/start")
     assert "рассмотрении" in pending.text
-    assert pending.reply_markup.inline_keyboard[0][0].callback_data == "pay_course"
+    assert pending.reply_markup.inline_keyboard[0][0].callback_data == "course_methods"
