@@ -86,7 +86,7 @@ from app.domain.session import BlockAssignment, BlockLog
 from app.domain.training_session_v2 import SessionOrigin
 from app.domain.wsf import WsfRankThreshold, calculate_wsf_status
 from app.services.course_pass import CoursePassService
-from app.services.elective_log import ElectiveLogService
+from app.services.elective_log import ElectiveLogService, ElectiveUnavailable
 from app.services.onboarding import OnboardingService
 from app.services.plan_spacing import MainSpacingService, gap_readiness
 from app.services.program_access import ProgramAccessService, SubscriptionRequiredError
@@ -2473,20 +2473,20 @@ async def get_elective_plan(
     resolve_rest_day_notice, но без текста/клавиатуры бота — Mini App
     рисует свой экран.
 
-    Нет проверки подписки: факультативы — часть бесплатной программы «Подтягивания» (решение владельца
-    2026-10-17, уточнение: «предусмотренные программой подтягиваний факультативы оставляем бесплатными»), как и в
-    боте (handle_electives_start). Произвольные доп. занятия — по подписке (свободные подтягивания, свои тренировки)."""
+    Факультативы входят в доступ к программе подтягиваний."""
     user = await UserRepository(session).get_by_telegram_id(init_data.user.id)
     if user is None:
         return ElectivePlanResponse(status="not_onboarded")
 
     now = datetime.now(UTC)
-    workouts = WorkoutRepository(session)
-    history = await workouts.list_for_user(user.id)
-    if not history:
+    if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=now):
+        raise _subscription_required(user)
+    is_admin = settings.is_admin(init_data.user.id)
+    service = ElectiveLogService(session)
+    target_a_state = await service.volume_target(user.id, bypass_transition_wait=is_admin)
+    if target_a_state is None:
         return ElectivePlanResponse(status="needs_first_workout")
 
-    is_admin = settings.is_admin(init_data.user.id)
     is_rest_day = False
     ready_at: str | None = None
     hours_left: int | None = None
@@ -2510,7 +2510,6 @@ async def get_elective_plan(
         types_history = await electives.list_types_for_user(user.id)
         available = available_elective_types(types_history)
 
-        target_a_state, _ = await workouts.resolve_next_targets(user.id, bypass_transition_wait=is_admin)
         equipment_label = format_equipment_label(target_a_state.equipment_type, target_a_state.equipment_value)
 
         for elective_type in ElectiveType:
@@ -2561,28 +2560,24 @@ async def submit_elective(
     отдельная реализация. Все проверки статуса/лимита повторяются заново на
     сервере (не доверяем клиенту ответу предыдущего GET /elective/plan —
     например, если факультатив уже был записан параллельно из бота, лимит
-    здесь пересчитается сам). Нет проверки подписки — факультатив программы «Подтягивания» бесплатен (см.
-    докстринг get_elective_plan выше, тот же принцип, что и у бота)."""
+    здесь пересчитается сам)."""
     user = await UserRepository(session).get_by_telegram_id(init_data.user.id)
     if user is None:
         return ElectiveSubmitResponse(status="not_onboarded")
 
     now = datetime.now(UTC)
-    workouts = WorkoutRepository(session)
-    history = await workouts.list_for_user(user.id)
-    if not history:
+    if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=now):
+        raise _subscription_required(user)
+    is_admin = settings.is_admin(init_data.user.id)
+    service = ElectiveLogService(session)
+    target_a_state = await service.volume_target(user.id, bypass_transition_wait=is_admin)
+    if target_a_state is None:
         return ElectiveSubmitResponse(status="needs_first_workout")
 
     try:
         elective_type = ElectiveType(body.elective_type)
     except ValueError:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid elective_type") from None
-
-    electives = ElectiveWorkoutRepository(session)
-    week_ago = now - timedelta(days=ELECTIVE_WEEK_WINDOW_DAYS)
-    entries_this_week = await electives.count_since(user.id, week_ago)
-    if not is_elective_allowed(entries_this_week):
-        return ElectiveSubmitResponse(status="limit_reached")
 
     if elective_type == ElectiveType.VOLUME_TARGET:
         if body.total_reps <= 0:
@@ -2600,16 +2595,18 @@ async def submit_elective(
         # реально идёт в БД/лидерборд).
         total_reps = sum(reps_sequence)
 
-    is_admin = settings.is_admin(init_data.user.id)
-    target_a_state, _ = await workouts.resolve_next_targets(user.id, bypass_transition_wait=is_admin)
-
-    await ElectiveLogService(session).record(
-        user_id=user.id, elective_type=elective_type, performed_at=now,
-        total_reps=total_reps, reps_sequence=reps_sequence,
-        equipment_type=target_a_state.equipment_type,
-        equipment_value=target_a_state.equipment_value,
-        equipment_item_id=target_a_state.equipment_item_id,
-    )
+    try:
+        await service.record(
+            user_id=user.id, elective_type=elective_type, performed_at=now,
+            total_reps=total_reps, reps_sequence=reps_sequence,
+            equipment_type=target_a_state.equipment_type,
+            equipment_value=target_a_state.equipment_value,
+            equipment_item_id=target_a_state.equipment_item_id,
+        )
+    except ElectiveUnavailable as exc:
+        if str(exc) == "subscription_required":
+            raise _subscription_required(user) from exc
+        return ElectiveSubmitResponse(status=str(exc))
 
     return ElectiveSubmitResponse(
         status="ok",

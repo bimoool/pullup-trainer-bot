@@ -3,7 +3,7 @@
 порядок выбора) + не более ELECTIVE_MAX_PER_WEEK раз в неделю (issue #94:
 было 1, стало 2). Снаряд не выбирается — всегда тот же, что закреплён за
 пользователем в блоке на объём на момент выполнения
-(WorkoutRepository.resolve_next_targets), поэтому вход сюда возможен
+(ElectiveLogService.volume_target), поэтому вход сюда возможен
 только при непустой истории (иначе снаряда ещё нет)."""
 
 from datetime import UTC, datetime, timedelta
@@ -16,13 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import texts
 from app.bot.formatting import format_elective_result, format_equipment_label
+from app.bot.handlers.subscription import send_paywall
 from app.bot.keyboards import bottom_menu_keyboard, cancel_keyboard, elective_type_keyboard
 from app.bot.parsing import ParseError, parse_int_sequence
 from app.bot.states import ElectiveStates
 from app.config import settings
 from app.db.repositories.elective_workouts import ElectiveWorkoutRepository
 from app.db.repositories.users import UserRepository
-from app.db.repositories.workouts import WorkoutRepository
 from app.domain.constants import EquipmentType
 from app.domain.electives import (
     ELECTIVE_WEEK_WINDOW_DAYS,
@@ -33,7 +33,8 @@ from app.domain.electives import (
     is_elective_allowed,
     volume_target_goal,
 )
-from app.services.elective_log import ElectiveLogService
+from app.services.elective_log import ElectiveLogService, ElectiveTarget, ElectiveUnavailable
+from app.services.program_access import ProgramAccessService
 
 router = Router()
 
@@ -58,27 +59,46 @@ _SEQUENCE_LIMITS: dict[ElectiveType, tuple[int, int]] = {
 }
 
 
-@router.callback_query(F.data == "electives_start")
-async def handle_electives_start(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+async def _selection(
+    callback: CallbackQuery, state: FSMContext, session: AsyncSession,
+) -> tuple[ElectiveTarget, frozenset[ElectiveType]] | None:
     users = UserRepository(session)
     user = await users.get_by_telegram_id(callback.from_user.id)
 
-    workouts = WorkoutRepository(session)
-    history = await workouts.list_for_user(user.id)
-    if not history:
+    if user is None:
         await callback.answer(texts.ELECTIVE_NEEDS_FIRST_WORKOUT_TOAST, show_alert=True)
-        return
+        return None
+    if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=datetime.now(UTC)):
+        await state.clear()
+        await send_paywall(callback.message, user, session)
+        await callback.answer()
+        return None
+    target_a_state = await ElectiveLogService(session).volume_target(
+        user.id, bypass_transition_wait=settings.is_admin(callback.from_user.id),
+    )
+    if target_a_state is None:
+        await callback.answer(texts.ELECTIVE_NEEDS_FIRST_WORKOUT_TOAST, show_alert=True)
+        return None
 
     electives = ElectiveWorkoutRepository(session)
     week_ago = datetime.now(UTC) - timedelta(days=ELECTIVE_WEEK_WINDOW_DAYS)
     count_this_week = await electives.count_since(user.id, week_ago)
     if not is_elective_allowed(count_this_week):
         await callback.answer(texts.ELECTIVE_LIMIT_REACHED_TOAST, show_alert=True)
-        return
+        return None
 
     types_history = await electives.list_types_for_user(user.id)
     available = available_elective_types(types_history)
 
+    return target_a_state, available
+
+
+@router.callback_query(F.data == "electives_start")
+async def handle_electives_start(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+    selection = await _selection(callback, state, session)
+    if selection is None:
+        return
+    _, available = selection
     await state.set_state(ElectiveStates.waiting_for_type)
     await callback.message.answer(texts.ELECTIVE_MENU_INTRO, reply_markup=elective_type_keyboard(available))
     await callback.answer()
@@ -89,9 +109,15 @@ async def handle_elective_type_choice(callback: CallbackQuery, state: FSMContext
     elective_type = ElectiveType(callback.data.removeprefix("elective:"))
     await callback.message.edit_reply_markup(reply_markup=None)
 
-    users = UserRepository(session)
-    user = await users.get_by_telegram_id(callback.from_user.id)
-    target_a_state, _ = await WorkoutRepository(session).resolve_next_targets(user.id)
+    selection = await _selection(callback, state, session)
+    if selection is None:
+        await state.clear()
+        return
+    target_a_state, available = selection
+    if elective_type not in available:
+        await callback.answer(texts.ELECTIVE_TYPE_UNAVAILABLE, show_alert=True)
+        await callback.message.answer(texts.ELECTIVE_MENU_INTRO, reply_markup=elective_type_keyboard(available))
+        return
 
     await state.update_data(
         elective_type=elective_type.value,
@@ -160,16 +186,30 @@ async def _finalize_elective(
 
     users = UserRepository(session)
     user = await users.get_by_telegram_id(telegram_id)
+    if user is None:
+        await state.clear()
+        await message.answer(texts.ELECTIVE_NEEDS_FIRST_WORKOUT_TOAST)
+        return
 
     equipment_type = EquipmentType(data["equipment_type"])
     equipment_value = Decimal(data["equipment_value"]) if data.get("equipment_value") else None
     equipment_item_id = data.get("equipment_item_id")
 
-    await ElectiveLogService(session).record(
-        user_id=user.id, elective_type=elective_type, performed_at=datetime.now(UTC),
-        total_reps=total_reps, reps_sequence=reps_sequence,
-        equipment_type=equipment_type, equipment_value=equipment_value, equipment_item_id=equipment_item_id,
-    )
+    try:
+        await ElectiveLogService(session).record(
+            user_id=user.id, elective_type=elective_type, performed_at=datetime.now(UTC),
+            total_reps=total_reps, reps_sequence=reps_sequence,
+            equipment_type=equipment_type, equipment_value=equipment_value, equipment_item_id=equipment_item_id,
+        )
+    except ElectiveUnavailable as exc:
+        await state.clear()
+        if str(exc) == "subscription_required":
+            await send_paywall(message, user, session)
+        elif str(exc) == "limit_reached":
+            await message.answer(texts.ELECTIVE_LIMIT_REACHED_TOAST)
+        else:
+            await message.answer(texts.ELECTIVE_TYPE_UNAVAILABLE)
+        return
 
     await state.clear()
     await message.answer(

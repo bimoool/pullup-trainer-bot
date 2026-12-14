@@ -1010,9 +1010,8 @@ class ElectivePlanResponse(BaseModel):
 
     status: "not_onboarded"/"needs_first_workout" — форма не показывается,
     тот же принцип, что и у остальных *PlanResponse (см. WorkoutPlanResponse).
-    Нет статуса "no_access" — факультатив, предусмотренный программой «Подтягивания», бесплатен (решение
-    владельца 2026-10-17, уточнение), ни в боте (handle_electives_start), ни здесь. "ready" — остальные поля
-    заполнены.
+    При отсутствии доступа к программе сервер возвращает HTTP 402.
+    "ready" — остальные поля заполнены.
 
     elective_allowed=False — недельный лимит (elective_limit,
     entries_this_week) уже исчерпан — фронтенд обязан показать явный текст

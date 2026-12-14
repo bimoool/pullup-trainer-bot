@@ -28,8 +28,13 @@ class ElectiveWorkoutRepository:
     ) -> ElectiveWorkout:
         equipment_item_name = None
         if equipment_item_id is not None:
-            item = await self._session.get(EquipmentItem, equipment_item_id)
-            equipment_item_name = item.name if item is not None else None
+            equipment_item_name = await self._session.scalar(
+                select(EquipmentItem.name).where(
+                    EquipmentItem.id == equipment_item_id, EquipmentItem.user_id == user_id,
+                ).with_for_update(read=True, key_share=True),
+            )
+            if equipment_item_name is None:
+                equipment_item_id = None
         elective = ElectiveWorkout(
             user_id=user_id,
             elective_type=elective_type,
@@ -53,7 +58,7 @@ class ElectiveWorkoutRepository:
         result = await self._session.execute(
             select(ElectiveWorkout.elective_type)
             .where(ElectiveWorkout.user_id == user_id)
-            .order_by(ElectiveWorkout.performed_at),
+            .order_by(ElectiveWorkout.performed_at, ElectiveWorkout.id),
         )
         return list(result.scalars().all())
 

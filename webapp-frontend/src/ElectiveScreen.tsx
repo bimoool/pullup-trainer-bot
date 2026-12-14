@@ -24,10 +24,10 @@ type ScreenState =
   | { phase: "form"; plan: ElectivePlan; type: ElectiveTypeInfo }
   | { phase: "done"; result: ElectiveSubmitResponse };
 
-// Тот же узкий набор статусов, что и у остальных *PlanResponse — форма не
-// показывается, факультатив не за паивеллом (нет "no_access", см.
-// app/web/routes.py::get_elective_plan).
+// При отсутствии доступа к программе API возвращает HTTP 402.
 const STATUS_MESSAGES: Record<string, string> = {
+  type_unavailable: "Этот формат уже выполнен. Открой факультативы и выбери другой.",
+  limit_reached: "За последние 7 дней ты уже выполнил 2 факультатива.",
   not_onboarded: "Похоже, ты ещё не проходил онбординг — начни его в боте.",
   needs_first_workout: "Факультатив станет доступен после первой тренировки.",
 };
@@ -36,7 +36,7 @@ const STATUS_MESSAGES: Record<string, string> = {
  * Экран факультатива Mini App (issue #94) — тот же путь, что
  * handle_electives_start/_finalize_elective бота (app/bot/handlers/electives.py):
  * ротация без повтора (plan.available_types уже отфильтрован сервером) +
- * недельный лимит (plan.elective_allowed). Открывается либо кнопкой
+ * недельный лимит (plan.elective_allowed). Открывается из «Планов», кнопкой
  * "🎯 Факультатив" в обычном плане тренировки, либо проактивно из статуса
  * "сегодня отдых" (WorkoutScreen.tsx, status === "too_early") — plan сам
  * сообщает is_rest_day, форма от этого не меняется, только текст.
@@ -179,6 +179,7 @@ export function ElectiveScreen({ initDataRaw, onCancel, onDone }: Props) {
     return (
       <div>
         <p className="plan-title">{type.label}</p>
+        {plan.equipment_label && <p className="hint">Снаряд — {plan.equipment_label}.</p>}
         {plan.is_rest_day && <p className="gap-banner">Сегодня как раз день отдыха — хороший момент для этого.</p>}
 
         {type.input_kind === "total" ? (
@@ -259,12 +260,12 @@ export function ElectiveScreen({ initDataRaw, onCancel, onDone }: Props) {
         </p>
       )}
       <p className="hint">
-        Не более {plan.elective_limit} раз в неделю — уже сделано {plan.entries_this_week} из {plan.elective_limit}.
+        Не более {plan.elective_limit} раз за 7 дней — уже сделано {plan.entries_this_week} из {plan.elective_limit}.
       </p>
 
       {!plan.elective_allowed && (
         <p className="screen-message">
-          Факультативы на этой неделе уже использованы — новый будет доступен на следующей неделе.
+          Следующий факультатив откроется через 7 дней после первого из этих занятий.
         </p>
       )}
 
