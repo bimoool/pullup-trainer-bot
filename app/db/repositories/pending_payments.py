@@ -12,9 +12,11 @@ class PendingPaymentRepository:
 
     async def create(
         self, *, user_id: int, provider: PendingPaymentProvider, external_order_id: str, days: int,
+        amount_rub: int | None = None,
     ) -> PendingPayment:
         payment = PendingPayment(
             user_id=user_id, provider=provider, external_order_id=external_order_id, days=days,
+            amount_rub=amount_rub,
         )
         self._session.add(payment)
         await self._session.flush()
@@ -26,6 +28,15 @@ class PendingPaymentRepository:
             query = query.where(PendingPayment.provider == provider)
         result = await self._session.execute(query.order_by(PendingPayment.created_at))
         return list(result.scalars().all())
+
+    async def pending_for_update(self, payment_id: int) -> PendingPayment | None:
+        """A concurrent poll may have resolved the same order during the network call."""
+        return await self._session.scalar(
+            select(PendingPayment)
+            .where(PendingPayment.id == payment_id, PendingPayment.status == PendingPaymentStatus.PENDING)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
 
     async def set_external_order_id(self, payment_id: int, external_order_id: str) -> PendingPayment:
         """Робокасса не выдаёт свой order id заранее — используем id самой

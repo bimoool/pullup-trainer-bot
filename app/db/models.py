@@ -114,6 +114,14 @@ class User(Base):
         default=SubscriptionStatus.NONE,
         server_default=SubscriptionStatus.NONE.value,
     )
+    # Закрепляем условия на момент регистрации. Смена флага не меняет права существующих пользователей.
+    paid_course: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    activation_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pending_days: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    sales_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sales_stage: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    sales_last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sales_last_key: Mapped[str | None] = mapped_column(String(100))
     subscription_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     coins_balance: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # Персистентные настройки длительности таймера Mini App (issue #59,
@@ -446,6 +454,7 @@ class PendingPayment(Base):
         _pg_enum(PendingPaymentProvider, "pending_payment_provider"), nullable=False,
     )
     external_order_id: Mapped[str] = mapped_column(Text, nullable=False)
+    amount_rub: Mapped[int | None] = mapped_column(Integer, nullable=True)
     days: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     status: Mapped[PendingPaymentStatus] = mapped_column(
         _pg_enum(PendingPaymentStatus, "pending_payment_status"),

@@ -2,6 +2,7 @@ import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Protocol
 from urllib.parse import urlencode
 from xml.etree import ElementTree
@@ -60,7 +61,7 @@ class RobokassaClientProtocol(Protocol):
 
     def build_payment_url(self, *, out_sum: str, inv_id: int, description: str) -> str: ...
 
-    async def get_operation_state(self, inv_id: int) -> str: ...
+    async def get_operation_state(self, inv_id: int, *, expected_rub: int | None) -> str: ...
 
 
 class RobokassaClient:
@@ -97,15 +98,15 @@ class RobokassaClient:
         signature = _signature(self._merchant_login, str(inv_id), self._password_2)
         return {"MerchantLogin": self._merchant_login, "InvoiceID": str(inv_id), "Signature": signature}
 
-    async def get_operation_state(self, inv_id: int) -> str:
+    async def get_operation_state(self, inv_id: int, *, expected_rub: int | None = None) -> str:
         params = self._op_state_params(inv_id)
         async with (
-            aiohttp.ClientSession() as http,
+            aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as http,
             http.get(ROBOKASSA_OP_STATE_URL, params=params) as response,
         ):
             response.raise_for_status()
             body = await response.text()
-        return _parse_operation_state(body)
+        return _parse_operation_state(body, expected_rub=expected_rub)
 
 
 def _signature(*parts: str) -> str:
@@ -120,7 +121,7 @@ def _child(element: ElementTree.Element, tag_name: str) -> ElementTree.Element |
     return next((child for child in element if _local_tag(child) == tag_name), None)
 
 
-def _parse_operation_state(xml_text: str) -> str:
+def _parse_operation_state(xml_text: str, *, expected_rub: int | None = None) -> str:
     root = ElementTree.fromstring(xml_text)
 
     result = _child(root, "Result")
@@ -134,10 +135,20 @@ def _parse_operation_state(xml_text: str) -> str:
     state = _child(root, "State")
     code_el = _child(state, "Code") if state is not None else None
     if code_el is None or code_el.text is None:
-        raise RobokassaAPIError(-1, f"Не нашёл <State><Code> в ответе OpState: {xml_text!r}")
+        raise RobokassaAPIError(-1, "Не нашёл <State><Code> в ответе OpState")
     code = int(code_el.text)
 
     if code == _STATE_CODE_PAID:
+        # Legacy orders do not store a price. Never guess it from today's tariff.
+        if expected_rub is not None:
+            info = _child(root, "Info")
+            amount = _child(info, "OutSum") if info is not None else None
+            try:
+                received = Decimal(amount.text) if amount is not None and amount.text else None
+            except InvalidOperation as error:
+                raise RobokassaAPIError(-1, "Invalid payment amount") from error
+            if received is None or not received.is_finite() or received != expected_rub:
+                raise RobokassaAPIError(-1, "Order and payment amounts differ")
         return _STATUS_PAID
     if code in (_STATE_CODE_CANCELLED, _STATE_CODE_REJECTED_AND_REFUNDED):
         return _STATUS_FAILED
@@ -150,6 +161,7 @@ class RobokassaService:
     продлевает подписку при оплате."""
 
     def __init__(self, session: AsyncSession, client: RobokassaClientProtocol) -> None:
+        self._session = session
         self._pending_payments = PendingPaymentRepository(session)
         self._subscriptions = SubscriptionService(session)
         self._client = client
@@ -175,6 +187,7 @@ class RobokassaService:
         # сначала создаём с плейсхолдером, потом дописываем настоящий id).
         payment = await self._pending_payments.create(
             user_id=user_id, provider=PendingPaymentProvider.ROBOKASSA, external_order_id="", days=days,
+            amount_rub=amount_rub,
         )
         await self._pending_payments.set_external_order_id(payment.id, str(payment.id))
         return self._client.build_payment_url(
@@ -197,22 +210,32 @@ class RobokassaService:
         confirmed = 0
         for payment in await self._pending_payments.list_pending(PendingPaymentProvider.ROBOKASSA):
             try:
-                status = await self._client.get_operation_state(int(payment.external_order_id))
-            except (RobokassaAPIError, aiohttp.ClientError) as exception:
+                status = await self._client.get_operation_state(
+                    int(payment.external_order_id), expected_rub=payment.amount_rub
+                )
+            except (RobokassaAPIError, aiohttp.ClientError, TimeoutError, ValueError, ElementTree.ParseError) as exception:
                 logger.warning("robokassa: не удалось проверить статус платежа %s; %s", payment.id, safe_exception_trace(exception))
                 continue
-            if status == _STATUS_PAID:
-                await self._subscriptions.extend(
-                    payment.user_id,
-                    now=now,
-                    days=payment.days,
-                    source=SubscriptionSource.ROBOKASSA,
-                    payment_reference=payment.external_order_id,
-                )
-                await self._pending_payments.mark_confirmed(payment.id, resolved_at=now)
-                confirmed += 1
-                if on_confirmed is not None:
-                    await on_confirmed(payment)
-            elif status == _STATUS_FAILED:
-                await self._pending_payments.mark_failed(payment.id, resolved_at=now)
+            if status not in (_STATUS_PAID, _STATUS_FAILED):
+                continue
+            order = await self._pending_payments.pending_for_update(payment.id)
+            if order is None:
+                continue
+            if status == _STATUS_FAILED:
+                await self._pending_payments.mark_failed(order.id, resolved_at=now)
+                await self._session.commit()
+                continue
+            await self._subscriptions.extend(
+                order.user_id,
+                now=now,
+                days=order.days,
+                source=SubscriptionSource.ROBOKASSA,
+                payment_reference=order.external_order_id,
+            )
+            await self._pending_payments.mark_confirmed(order.id, resolved_at=now)
+            # A later order or a Telegram failure must not roll back this payment.
+            await self._session.commit()
+            confirmed += 1
+            if on_confirmed is not None:
+                await on_confirmed(order)
         return confirmed

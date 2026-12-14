@@ -261,7 +261,7 @@ async def start_live_session(
             {"code": "active_session_exists", "active_session_id": exc.active_session_id},
         ) from exc
     except SubscriptionRequiredError as exc:
-        raise _subscription_required() from exc
+        raise _subscription_required(user) from exc
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if result is None:

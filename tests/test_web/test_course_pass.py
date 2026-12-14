@@ -1,0 +1,144 @@
+"""One-off purchases and approved grants, including direct API calls outside the Mini App."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from app.config import settings
+from app.db.models import SubscriptionSource, SubscriptionStatus
+from app.db.repositories.baselines import BaselineRepository
+from app.db.repositories.subscriptions import SubscriptionRepository
+from app.db.repositories.users import UserRepository
+from app.services.course_pass import CoursePassService
+from app.services.program_access import SubscriptionRequiredError
+from app.services.subscription import SubscriptionService
+from tests.test_web._v2_client import v2_get, v2_post
+from tests.test_web.test_free_program_access import (
+    _add_to_plan,
+    _current_course_items,
+    _expire,
+    _free_program,
+)
+
+NOW = datetime(2026, 12, 31, 22, tzinfo=UTC)
+DAY = timedelta(days=1)
+
+
+@pytest.fixture
+async def paid_user(session, monkeypatch):
+    monkeypatch.setattr(settings, "paid_course_enabled", True)
+    user = await UserRepository(session).get_or_register(telegram_id=818181)
+    assert user.paid_course
+    return user
+
+
+@pytest.mark.parametrize("source", [SubscriptionSource.STARS, SubscriptionSource.ADMIN_GRANT])
+@pytest.mark.parametrize("delay", [0, 7, 14, 20])
+async def test_activation_window_and_expiry(session, paid_user, source, delay):
+    service = CoursePassService(session)
+    user = await service.grant(paid_user.id, now=NOW, source=source, payment_reference="order")
+    assert user.activation_deadline_at == NOW + 14 * DAY
+    assert user.subscription_expires_at == NOW + 44 * DAY
+    assert service.has_access_or_reserved(user, now=NOW)
+    assert not SubscriptionService.is_entitled(user, now=NOW + delay * DAY)
+
+    start = NOW + min(delay, 14) * DAY
+    await service.activate(user.id, now=NOW + delay * DAY)
+    await service.activate(user.id, now=NOW + (delay + 1) * DAY)
+    assert user.activation_deadline_at is None and user.pending_days == 0
+    assert user.subscription_expires_at == start + 30 * DAY
+    assert SubscriptionService.is_entitled(user, now=start + 30 * DAY - timedelta(seconds=1))
+    assert not SubscriptionService.is_entitled(user, now=start + 30 * DAY)
+    [receipt] = await SubscriptionRepository(session).list_for_user(user.id)
+    assert (receipt.source, receipt.started_at, receipt.ends_at) == (source, start, start + 30 * DAY)
+
+
+async def test_renewals_share_one_activation_window_and_replays_never_extend(session, paid_user):
+    service = CoursePassService(session)
+
+    async def purchase(day, ref):
+        return await service.grant(
+            paid_user.id, now=NOW + day * DAY, source=SubscriptionSource.STARS, payment_reference=ref,
+        )
+
+    user = await purchase(0, "first")
+    await purchase(1, "first")
+    await purchase(3, "second")
+    assert user.pending_days == 60 and user.activation_deadline_at == NOW + 14 * DAY
+    assert user.subscription_expires_at == NOW + 74 * DAY
+    await service.activate(user.id, now=NOW + 5 * DAY)
+    assert user.subscription_expires_at == NOW + 65 * DAY
+    await purchase(6, "first")
+    await purchase(7, "third")
+    assert user.subscription_expires_at == NOW + 95 * DAY and user.activation_deadline_at is None
+    periods = await SubscriptionRepository(session).list_for_user(user.id)
+    assert [(r.started_at, r.ends_at) for r in periods] == [
+        (NOW + d * DAY, NOW + (d + 30) * DAY) for d in (5, 35, 65)
+    ]
+
+
+async def test_missed_start_does_not_restore_time_or_move_previous_receipts(session, paid_user):
+    service = CoursePassService(session)
+    user = await service.grant(paid_user.id, now=NOW, source=SubscriptionSource.ADMIN_GRANT)
+    with pytest.raises(SubscriptionRequiredError):
+        await service.activate(user.id, now=NOW + 44 * DAY)
+    await service.grant(user.id, now=NOW + 50 * DAY, source=SubscriptionSource.STARS, payment_reference="purchase")
+    await service.activate(user.id, now=NOW + 51 * DAY)
+    expired, current = await SubscriptionRepository(session).list_for_user(user.id)
+    assert expired.ends_at == NOW + 44 * DAY
+    assert current.ends_at == user.subscription_expires_at == NOW + 81 * DAY
+
+
+async def test_direct_onboarding_and_course_gates(session, paid_user):
+    user = paid_user
+    service = CoursePassService(session)
+    program = await _free_program(session)
+    questionnaire = ("/api/onboarding/questionnaire", {"timezone": "Europe/Moscow"})
+    baseline = ("/api/onboarding/baseline", {"reps": 8})
+    inclusion = ("/api/v2/program-inclusions", {"program_id": program.id, "program_version": "pullups_legacy_step"})
+
+    async def blocked(*requests):
+        for path, body in requests:
+            response = await v2_post(session, user.telegram_id, path, body)
+            assert response.status_code == 402, response.text
+            assert response.json()["detail"]["code"] == "subscription_required"
+            assert "бесплат" not in response.json()["detail"]["message"]
+
+    await blocked(baseline, questionnaire, inclusion)
+    programs = (await v2_get(session, user.telegram_id, "/api/v2/programs")).json()["programs"]
+    assert next(p for p in programs if p["id"] == program.id)["access_level"] == "premium"
+    await service.grant(user.id, now=datetime.now(UTC), source=SubscriptionSource.STARS, payment_reference="charge")
+    await blocked(questionnaire, inclusion)
+    assert user.onboarding_completed_at is None
+    assert not await BaselineRepository(session).list_for_user(user.id)
+
+    assert (await v2_post(session, user.telegram_id, *baseline)).status_code == 200
+    [record] = await BaselineRepository(session).list_for_user(user.id)
+    response = await v2_post(session, user.telegram_id, *questionnaire)
+    assert response.status_code == 200 and response.json()["trial_days"] == 0
+    assert user.subscription_status == SubscriptionStatus.ACTIVE
+    assert user.subscription_expires_at == record.performed_at + 30 * DAY
+    assert len(await SubscriptionRepository(session).list_for_user(user.id)) == 1
+    added = await _add_to_plan(session, user, program.id)
+    assert added["access_level"] == "premium"
+    items = await _current_course_items(session, user, added["id"])
+    await _expire(session, user)
+    live = ("/api/v2/sessions/live", {"client_session_id": str(uuid.uuid4()), "plan_item_ids": items})
+    await blocked(baseline, questionnaire, live)
+    for path in ("/api/workout/plan", "/api/workout/backdate/plan"):
+        assert (await v2_get(session, user.telegram_id, path)).json()["status"] == "no_access"
+
+
+async def test_bot_and_miniapp_baseline_replay_cannot_restart_a_paid_course(session, paid_user):
+    user = paid_user
+    await CoursePassService(session).grant(user.id, now=datetime.now(UTC), source=SubscriptionSource.ADMIN_GRANT)
+    path = "/api/onboarding/baseline"
+    first = await v2_post(session, user.telegram_id, path, {"reps": 5})
+    assert first.status_code == 200
+    expiration = user.subscription_expires_at
+    retry = await v2_post(session, user.telegram_id, path, {"reps": 7})
+    assert retry.status_code == 200 and retry.json() == first.json()
+    assert user.subscription_expires_at == expiration
+    [record] = await BaselineRepository(session).list_for_user(user.id)
+    assert record.reps == 5

@@ -16,6 +16,11 @@ class HelloResponse(BaseModel):
     (замер есть, анкета не завершена), "done" (обычный путь, как раньше
     is_onboarded=True) — см. app/web/routes.py::hello."""
 
+    paid_course: bool = False
+    purchase_required: bool = False
+    price_stars: int | None = None
+    bot_url: str | None = None
+    activation_deadline_at: datetime | None = None
     name: str
     onboarding_step: Literal["not_registered", "baseline", "questionnaire", "done"]
     readiness_status: str | None
@@ -603,6 +608,12 @@ class SubscriptionResponse(BaseModel):
     days: int
     pricing_text_html: str
     robokassa_available: bool
+    paid_course: bool = False
+    can_purchase: bool = False
+    baseline_required: bool = False
+    price_stars: int | None = None
+    bot_url: str | None = None
+    activation_deadline_at: datetime | None = None
 
 
 class PaymentLinkResponse(BaseModel):

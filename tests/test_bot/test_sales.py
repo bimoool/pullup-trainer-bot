@@ -1,0 +1,272 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError
+from aiogram.methods import EditMessageReplyMarkup, SendMessage
+from aiogram.types import Chat, Message, Update
+from aiogram.types import User as TgUser
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.config import settings
+from app.db.models import SubscriptionStatus
+from app.db.models_grant import GrantStatus
+from app.db.repositories.events import EventRepository
+from app.db.repositories.grants import GrantRepository
+from app.db.repositories.users import UserRepository
+from app.domain.constants import COURSE_PRICE_XTR
+from app.workers.sales import register, send_sales_messages
+from tests.test_bot.conftest import make_callback_update
+
+START = datetime(2026, 12, 31, 10, tzinfo=UTC)
+
+
+@pytest.fixture
+async def lead(session, user, monkeypatch):
+    monkeypatch.setattr(settings, "paid_course_enabled", True)
+    monkeypatch.setattr(settings, "admin_ids", "19202")
+    user.paid_course = True
+    user.created_at = START
+    user.sales_consent_at = START
+    await session.commit()
+    return user
+
+
+def messages(bot):
+    return [method for method in bot.session.sent_methods if isinstance(method, SendMessage)]
+
+
+def callbacks(method):
+    return [button.callback_data for row in method.reply_markup.inline_keyboard for button in row]
+
+
+async def tick(bot, session, days=0, hours=0):
+    await send_sales_messages(bot, session=session, now=START + timedelta(days=days, hours=hours))
+
+
+async def test_sales_requires_consent_and_can_stop_from_any_message(bot, dispatcher, session, lead):
+    lead.sales_consent_at = None
+    await session.commit()
+    await tick(bot, session, 1)
+    assert not messages(bot)
+    await dispatcher.feed_update(
+        bot, make_callback_update(telegram_id=lead.telegram_id, data="sales_on"), session=session
+    )
+    assert lead.sales_consent_at is not None
+    lead.sales_consent_at = START
+    await session.commit()
+    await tick(bot, session, 1)
+    assert callbacks(messages(bot)[-1]) == ["pay_course", "sales_off"]
+    await dispatcher.feed_update(
+        bot, make_callback_update(telegram_id=lead.telegram_id, data="sales_off"), session=session
+    )
+    assert lead.sales_consent_at is None
+    count = len(messages(bot))
+    await tick(bot, session, 6)
+    assert len(messages(bot)) == count
+
+
+async def test_sales_schedule_grant_and_no_replay(bot, session, lead):
+    for day in (0, 1, 1, 2, 3, 5, 6, 6, 10):
+        await tick(bot, session, day)
+    notes = messages(bot)
+    assert len(notes) == 3
+    assert all("sales_off" in callbacks(note) for note in notes)
+    assert "grant_apply" not in callbacks(notes[1])
+    assert "grant_apply" in callbacks(notes[2])
+    assert str(COURSE_PRICE_XTR) in notes[0].text
+    assert "абзац" in notes[2].text
+
+
+async def test_worker_skips_quiet_hours_and_missed_stages(bot, session, lead):
+    lead.timezone = "Asia/Yekaterinburg"
+    await session.commit()
+    await tick(bot, session, 3, 6)
+    assert not messages(bot)
+    await tick(bot, session, 4)
+    assert len(messages(bot)) == 1
+    assert lead.sales_stage == 2
+
+
+async def test_no_message_after_flag_off_or_on_grandfathered_account(
+    bot, session, lead, monkeypatch
+):
+    monkeypatch.setattr(settings, "paid_course_enabled", False)
+    await tick(bot, session, 1)
+    monkeypatch.setattr(settings, "paid_course_enabled", True)
+    lead.paid_course = False
+    await session.commit()
+    await tick(bot, session, 3)
+    assert not messages(bot)
+
+
+async def test_skip_recent_invoice(bot, session, lead):
+    invoice = await EventRepository(session).create(
+        user_id=lead.id, event_type="course_invoice_issued"
+    )
+    invoice.created_at = START + timedelta(hours=12)
+    await session.commit()
+    await tick(bot, session, 1)
+    assert not messages(bot)
+    await tick(bot, session, 2)
+    assert len(messages(bot)) == 1
+
+
+async def test_purchase_replaces_sales_with_measurement_and_renewal(bot, session, lead):
+    lead.subscription_status = SubscriptionStatus.ACTIVE
+    lead.activation_deadline_at = START + timedelta(days=14)
+    lead.pending_days = 30
+    lead.subscription_expires_at = START + timedelta(days=44)
+    await session.commit()
+    for day in (1, 3, 3, 10, 13):
+        await tick(bot, session, day)
+    assert len(messages(bot)) == 3
+    assert all(callbacks(note) == ["course_measure", "sales_off"] for note in messages(bot))
+    assert len({note.text for note in messages(bot)}) == 3
+    lead.pending_days = 0
+    lead.activation_deadline_at = None
+    lead.subscription_expires_at = START + timedelta(days=43)
+    await session.commit()
+    for day in (14, 30, 40, 41, 42, 43, 45, 50):
+        await tick(bot, session, day)
+    assert len(messages(bot)) == 5
+    assert all(callbacks(note) == ["pay_course", "sales_off"] for note in messages(bot)[-2:])
+
+
+@pytest.mark.parametrize("error", [TelegramNetworkError, TelegramForbiddenError])
+async def test_uncertain_send_does_not_repeat_and_block_stops_chain(
+    bot, session, lead, monkeypatch, error
+):
+    calls = []
+
+    async def fail(*args, **kwargs):
+        calls.append(1)
+        raise error(method=SendMessage(chat_id=lead.telegram_id, text="stub"), message="test")
+
+    monkeypatch.setattr(bot, "send_message", fail)
+    await tick(bot, session, 1)
+    await tick(bot, session, 1)
+    assert calls == [1]
+    assert (lead.sales_consent_at is None) == (error is TelegramForbiddenError)
+
+
+def test_job_interval():
+    scheduler = AsyncIOScheduler()
+    register(scheduler, object())
+    job = scheduler.get_job("course_sales")
+    assert job.trigger.interval == timedelta(minutes=15)
+    assert job.max_instances == 1
+
+
+@pytest.mark.parametrize("admin_ids", ["", "1001"])
+async def test_no_grant_when_ineligible(bot, session, lead, monkeypatch, admin_ids):
+    monkeypatch.setattr(settings, "admin_ids", admin_ids)
+    await tick(bot, session, 6)
+    assert not messages(bot)
+
+
+async def test_pending_grant_stops_sales(bot, session, lead):
+    await GrantRepository(session).submit(lead.id, "Хочу тренироваться")
+    await session.commit()
+    await tick(bot, session, 6)
+    assert not messages(bot)
+
+
+async def test_start_offers_immediate_purchase_and_changes_keyboard(bot, dispatcher, session, lead):
+    lead.created_at = datetime.now(UTC)
+    lead.sales_consent_at = None
+    await session.commit()
+    incoming = Message(
+        message_id=1,
+        date=datetime.now(UTC),
+        from_user=TgUser(id=lead.telegram_id, is_bot=False, first_name="Тест"),
+        chat=Chat(id=lead.telegram_id, type="private"),
+        text="/start",
+    )
+    await dispatcher.feed_update(bot, Update(update_id=22, message=incoming), session=session)
+    assert len(messages(bot)) == 1
+    offer = messages(bot)[0]
+    assert callbacks(offer) == ["pay_course", "sales_on"]
+    assert "14 дней" in offer.text and "без автопродления" in offer.text
+    change = make_callback_update(telegram_id=lead.telegram_id, data="sales_on")
+    callback = change.callback_query
+    clicked = callback.message.model_copy(update={"reply_markup": offer.reply_markup})
+    change = change.model_copy(
+        update={"callback_query": callback.model_copy(update={"message": clicked})}
+    )
+    await dispatcher.feed_update(bot, change, session=session)
+    update = next(m for m in bot.session.sent_methods if isinstance(m, EditMessageReplyMarkup))
+    assert callbacks(update) == ["pay_course", "sales_off"]
+
+
+async def test_failure_does_not_stop_next_recipient(bot, session, lead, monkeypatch):
+    second = await UserRepository(session).create(telegram_id=999)
+    second.created_at = START
+    second.paid_course = True
+    second.sales_consent_at = START
+    await session.commit()
+    send = bot.send_message
+
+    async def fail_first(chat_id, text, **kwargs):
+        if chat_id == lead.telegram_id:
+            raise TelegramForbiddenError(
+                method=SendMessage(chat_id=chat_id, text=text), message="test"
+            )
+        return await send(chat_id, text, **kwargs)
+
+    monkeypatch.setattr(bot, "send_message", fail_first)
+    await tick(bot, session, 1)
+    assert [m.chat_id for m in messages(bot)] == [second.telegram_id]
+    assert lead.sales_consent_at is None
+
+
+async def test_concurrent_workers_reserve_only_once(bot, session, lead):
+    sessions = async_sessionmaker(session.bind, expire_on_commit=False)
+    async with sessions() as first, sessions() as second:
+        await asyncio.gather(tick(bot, first, 1), tick(bot, second, 1))
+    assert len(messages(bot)) == 1
+    records = await EventRepository(session).list_for_user(lead.id)
+    assert [event.event_type for event in records].count("course_message_reserved") == 1
+
+
+async def test_declined_grant_stops_offers_but_later_buyer_can_get_setup(bot, session, lead):
+    grants = GrantRepository(session)
+    grant = await grants.submit(lead.id, "Хочу тренироваться")
+    await grants.close(grant, GrantStatus.DECLINED, now=START + timedelta(days=6))
+    await session.commit()
+    await tick(bot, session, 7)
+    assert not messages(bot)
+    lead.subscription_status = SubscriptionStatus.ACTIVE
+    lead.pending_days = 30
+    lead.activation_deadline_at = START + timedelta(days=22)
+    lead.subscription_expires_at = START + timedelta(days=52)
+    await session.commit()
+    await tick(bot, session, 11)
+    assert callbacks(messages(bot)[0]) == ["course_measure", "sales_off"]
+
+
+async def test_access_deadline_can_pass_before_measurement(bot, session, lead):
+    lead.subscription_status = SubscriptionStatus.ACTIVE
+    lead.activation_deadline_at = START + timedelta(days=14)
+    lead.pending_days = 30
+    lead.subscription_expires_at = START + timedelta(days=44)
+    await session.commit()
+    for day in (10, 13, 14, 15, 20, 42, 44, 46):
+        await tick(bot, session, day)
+    assert len(messages(bot)) == 4
+    assert "Срок программы уже идёт" in messages(bot)[2].text
+    assert callbacks(messages(bot)[-1]) == ["pay_course", "sales_off"]
+    assert "14 дней" not in messages(bot)[-1].text
+
+
+async def test_rolling_limit_covers_multiple_stages(bot, session, lead):
+    for day in (1, 3, 6):
+        await tick(bot, session, day)
+    lead.subscription_status = SubscriptionStatus.ACTIVE
+    lead.subscription_expires_at = START + timedelta(days=10)
+    await session.commit()
+    await tick(bot, session, 7)
+    assert len(messages(bot)) == 3
+    await tick(bot, session, 8)
+    assert len(messages(bot)) == 4

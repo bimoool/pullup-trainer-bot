@@ -1,0 +1,24 @@
+.course-offer {
+  line-height: 1.45;
+}
+
+.course-offer .profile-card p {
+  margin-bottom: var(--vp-sp-3);
+}
+
+.course-offer .profile-card .course-price {
+  margin: var(--vp-sp-4) 0 var(--vp-sp-1);
+  font-size: 24px;
+  font-weight: 750;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.course-offer .profile-card .hint {
+  color: var(--vp-hint);
+  font-size: var(--vp-fs-meta);
+}
+
+.course-offer [role="status"] p {
+  margin-top: var(--vp-sp-3);
+}

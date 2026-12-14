@@ -6,6 +6,7 @@ from app.bot.handlers.electives import router as electives_router
 from app.bot.handlers.equipment import router as equipment_router
 from app.bot.handlers.feedback import router as feedback_router
 from app.bot.handlers.free_workout import router as free_workout_router
+from app.bot.handlers.grants import router as grants_router
 from app.bot.handlers.history import router as history_router
 from app.bot.handlers.menu import router as menu_router
 from app.bot.handlers.onboarding import router as onboarding_router
@@ -13,6 +14,7 @@ from app.bot.handlers.payments_stars import router as payments_stars_router
 from app.bot.handlers.profile_edit import router as profile_edit_router
 from app.bot.handlers.questionnaire import router as questionnaire_router
 from app.bot.handlers.reports import router as reports_router
+from app.bot.handlers.sales import router as sales_router
 from app.bot.handlers.start import router as start_router
 from app.bot.handlers.subscription import router as subscription_router
 from app.bot.handlers.training_reminder import router as training_reminder_router
@@ -24,14 +26,16 @@ from app.bot.handlers.workout_edit import router as workout_edit_router
 # перехватывали апдейт раньше хендлеров, завязанных на FSM-состояние (см.
 # комментарии в start.py и menu.py).
 router = Router()
+router.include_router(payments_stars_router)
 router.include_router(start_router)
 router.include_router(menu_router)
+router.include_router(sales_router)
+router.include_router(grants_router)
 router.include_router(onboarding_router)
 router.include_router(questionnaire_router)
 router.include_router(profile_edit_router)
 router.include_router(training_reminder_router)
 router.include_router(subscription_router)
-router.include_router(payments_stars_router)
 router.include_router(equipment_router)
 router.include_router(workout_router)
 router.include_router(workout_edit_router)

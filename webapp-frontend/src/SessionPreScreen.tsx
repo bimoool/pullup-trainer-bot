@@ -291,7 +291,7 @@ export function SessionPreScreen({
         }
         if (
           subscription !== null && subscription.is_onboarded && !subscription.has_access
-          && courseRequiresPremium(plan, explicitPlanItemIds)
+          && (subscription.paid_course || courseRequiresPremium(plan, explicitPlanItemIds))
         ) {
           setState({ phase: "subscription_required", title });
           return;
@@ -500,12 +500,8 @@ export function SessionPreScreen({
       <div className="pre-screen" data-testid="subscription-required">
         <PreHeader title={displayTitle} eyebrow="Тренировка" />
         <p className="screen-message">
-          Эта тренировка доступна с подпиской: дополнительные занятия, свои тренировки и другие программы — по
-          подписке. Программа «Подтягивания» остаётся бесплатной. План и история сохранены: после продления
-          «Начать» заработает без пересборки.
-        </p>
-        <p className="screen-message">
-          Оформить подписку можно на экране «Подписка» или в боте — оплата картой или Telegram Stars.
+          Для этой тренировки нужна подписка. План и история сохранены. После продления вернись в план
+          и нажми «Начать».
         </p>
         <div className="pre-transport">
           {onOpenSubscription !== undefined && (

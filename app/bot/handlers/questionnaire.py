@@ -7,6 +7,7 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import texts
+from app.bot.handlers.subscription import send_paywall
 from app.bot.keyboards import (
     bottom_menu_keyboard,
     gender_keyboard,
@@ -20,6 +21,7 @@ from app.db.models import Gender, SubscriptionStatus
 from app.db.repositories.users import UserRepository
 from app.domain.constants import TRIAL_DAYS
 from app.services.onboarding import OnboardingService
+from app.services.program_access import SubscriptionRequiredError
 
 router = Router()
 
@@ -92,14 +94,17 @@ async def skip_birth_date(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
-@router.callback_query(F.data.in_({"qnr_back:weight", "qnr_back:height", "qnr_back:gender"}))
+@router.callback_query(
+    StateFilter(OnboardingStates.waiting_for_height, OnboardingStates.waiting_for_gender, OnboardingStates.waiting_for_birth_date),
+    F.data.in_({"qnr_back:weight", "qnr_back:height", "qnr_back:gender"}),
+)
 async def back_to_gender(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.message.edit_reply_markup(reply_markup=None)
     await _gender(callback.message, state)
     await callback.answer()
 
 
-@router.callback_query(F.data == "qnr_back:birth_date")
+@router.callback_query(OnboardingStates.waiting_for_timezone, F.data == "qnr_back:birth_date")
 async def back_to_birth_date(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.message.edit_reply_markup(reply_markup=None)
     await _birth_date(callback.message, state)
@@ -121,13 +126,19 @@ async def handle_timezone(callback: CallbackQuery, state: FSMContext, session: A
     data = await state.get_data()
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
     now = datetime.now(UTC)
-    user = await OnboardingService(session).complete_questionnaire_and_start_trial(
-        user_id=user.id,
-        gender=Gender(data["gender"]) if data.get("gender") else None,
-        birth_date=date.fromisoformat(data["birth_date"]) if data.get("birth_date") else None,
-        timezone=timezone_name,
-        now=now,
-    )
+    try:
+        user = await OnboardingService(session).complete_questionnaire_and_start_trial(
+            user_id=user.id,
+            gender=Gender(data["gender"]) if data.get("gender") else None,
+            birth_date=date.fromisoformat(data["birth_date"]) if data.get("birth_date") else None,
+            timezone=timezone_name,
+            now=now,
+        )
+    except SubscriptionRequiredError:
+        await state.clear()
+        await send_paywall(callback.message, user, session)
+        await callback.answer()
+        return
     await state.clear()
     await callback.message.edit_reply_markup(reply_markup=None)
     trial_granted_now = (

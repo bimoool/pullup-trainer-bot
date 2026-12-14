@@ -458,6 +458,16 @@ export function App() {
   }
 
   const isOnboarded = state.data.onboarding_step === "done";
+  if (!isOnboarded && state.data.purchase_required) {
+    return (
+      <div className="app-shell">
+        <SubscriptionScreen
+          initDataRaw={state.initDataRaw}
+          onAccess={() => void refetchHello(state.initDataRaw)}
+        />
+      </div>
+    );
+  }
   const startWorkout = (workoutId: number, title: string, fromJournal = false) => {
     setStartOrigin(tab === "home" || tab === "plans" ? { tab, workoutId, fromJournal } : null);
     setV2Session({ workoutId, title });
@@ -505,6 +515,8 @@ export function App() {
         <OnboardingScreen
           initDataRaw={state.initDataRaw}
           startStep={state.data.onboarding_step}
+          paidCourse={state.data.paid_course}
+          activationDeadline={state.data.activation_deadline_at}
           onComplete={() => void refetchHello(state.initDataRaw)}
         />
       )}
@@ -546,6 +558,7 @@ export function App() {
       {isOnboarded && tab === "profile" && (
         <ProfileScreen
           initDataRaw={state.initDataRaw}
+          paidCourse={state.data.paid_course}
           onOpenSubscription={() => setTab("subscription")}
           onOpenFaq={() => openFaq("profile")}
         />

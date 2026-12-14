@@ -54,6 +54,22 @@ def test_parse_operation_state_returns_paid_for_code_100():
     assert _parse_operation_state(_op_state_xml(state_code=100)) == "paid"
 
 
+@pytest.mark.parametrize("value", ["", "1.00", "990.01", "oops", "NaN"])
+def test_new_orders_need_the_correct_payment_amount(value):
+    body = _op_state_xml().replace("</State>", f"</State><Info><OutSum>{value}</OutSum></Info>")
+    with pytest.raises(RobokassaAPIError):
+        _parse_operation_state(body, expected_rub=990)
+
+
+def test_new_orders_match_outsum_even_with_a_payer_fee():
+    body = _op_state_xml().replace(
+        "</State>", "</State><Info><IncSum>1000</IncSum><OutSum>990.0000</OutSum></Info>"
+    )
+    assert _parse_operation_state(body, expected_rub=990) == "paid"
+    with pytest.raises(RobokassaAPIError):
+        _parse_operation_state(_op_state_xml(), expected_rub=990)
+
+
 def test_parse_operation_state_returns_failed_for_code_10():
     assert _parse_operation_state(_op_state_xml(state_code=10)) == "failed"
 

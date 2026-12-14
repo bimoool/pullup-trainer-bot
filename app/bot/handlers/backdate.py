@@ -2,6 +2,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from aiogram import F, Router
+from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +16,7 @@ from app.bot.formatting import (
     format_sets_word,
 )
 from app.bot.handlers.equipment import _begin_equipment_setup
+from app.bot.handlers.subscription import send_paywall
 from app.bot.keyboards import (
     anomaly_confirm_keyboard,
     back_cancel_keyboard,
@@ -32,6 +34,7 @@ from app.db.repositories.workouts import WorkoutRepository
 from app.domain.anomalies import detect_anomalies
 from app.domain.constants import STRENGTH_BLOCK, VOLUME_BLOCK, EquipmentType
 from app.domain.session import BlockLog
+from app.services.program_access import ProgramAccessService
 from app.services.workout_log import WorkoutLogService, ensure_active_workout_set
 
 router = Router()
@@ -63,6 +66,13 @@ async def handle_backdate_start(callback: CallbackQuery, state: FSMContext, sess
     # #2, п.10), не как реальная цель ЭТОЙ конкретной прошлой тренировки.
     users = UserRepository(session)
     user = await users.get_by_telegram_id(callback.from_user.id)
+    if user is None:
+        await callback.answer("Сначала нажмите /start.", show_alert=True)
+        return
+    if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=datetime.now(UTC)):
+        await send_paywall(callback.message, user, session)
+        await callback.answer()
+        return
     target_a_state, target_b_state = await WorkoutRepository(session).resolve_next_targets(user.id)
 
     await state.set_state(BackdateStates.waiting_for_date)
@@ -74,7 +84,7 @@ async def handle_backdate_start(callback: CallbackQuery, state: FSMContext, sess
     await callback.answer()
 
 
-@router.callback_query(F.data == "backdate_open_calendar")
+@router.callback_query(BackdateStates.waiting_for_date, F.data == "backdate_open_calendar")
 async def handle_backdate_open_calendar(callback: CallbackQuery, session: AsyncSession) -> None:
     from app.bot.handlers.history import (
         render_calendar_month,  # деферред — см. комментарий в history.py
@@ -118,6 +128,9 @@ async def handle_calendar_date_picked(callback: CallbackQuery, state: FSMContext
     """Вызывается из history.py при тапе по дню в режиме "backdate" (Часть
     10, пакет #2, п.17) — та же проверка и переход, что при ручном вводе
     даты текстом (см. _proceed_with_backdate_date), источник даты другой."""
+    if await state.get_state() != BackdateStates.waiting_for_date.state:
+        await callback.answer()
+        return
     if picked_date > datetime.now(UTC).date():
         await callback.answer(texts.BACKDATE_FUTURE_DATE, show_alert=True)
         return
@@ -128,7 +141,7 @@ async def handle_calendar_date_picked(callback: CallbackQuery, state: FSMContext
     await callback.answer()
 
 
-@router.callback_query(F.data == "backdate_back:date")
+@router.callback_query(BackdateStates.waiting_for_block_a, F.data == "backdate_back:date")
 async def handle_backdate_back_to_date(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(BackdateStates.waiting_for_date)
     await callback.message.edit_reply_markup(reply_markup=None)
@@ -200,7 +213,7 @@ async def handle_backdate_block_b_mode(callback: CallbackQuery, state: FSMContex
     await callback.answer()
 
 
-@router.callback_query(F.data == "backdate_back:block_b_mode")
+@router.callback_query(StateFilter(BackdateStates.waiting_for_block_b, BackdateStates.waiting_for_block_b_total), F.data == "backdate_back:block_b_mode")
 async def handle_backdate_back_to_block_b_mode(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.message.edit_reply_markup(reply_markup=None)
     await _resend_backdate_block_b_mode_prompt(callback.message, state)
@@ -221,7 +234,7 @@ async def handle_backdate_block_a_anomaly_reenter(callback: CallbackQuery, state
     await _resend_backdate_block_a_prompt(callback, state)
 
 
-@router.callback_query(F.data == "backdate_back:block_a")
+@router.callback_query(BackdateStates.waiting_for_block_b_mode, F.data == "backdate_back:block_a")
 async def handle_backdate_back_to_block_a(callback: CallbackQuery, state: FSMContext) -> None:
     await _resend_backdate_block_a_prompt(callback, state)
 
@@ -324,7 +337,7 @@ async def handle_backdate_block_b_total(message: Message, state: FSMContext) -> 
     )
 
 
-@router.callback_query(F.data == "backdate_back:block_b_total")
+@router.callback_query(BackdateStates.waiting_for_block_b_total_max, F.data == "backdate_back:block_b_total")
 async def handle_backdate_back_to_block_b_total(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(BackdateStates.waiting_for_block_b_total)
     await callback.message.edit_reply_markup(reply_markup=None)

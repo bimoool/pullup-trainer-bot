@@ -4,6 +4,8 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
+from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from init_data_py import InitData
@@ -18,11 +20,12 @@ from app.bot.formatting import (
     format_subscription_status,
 )
 from app.bot.handlers.menu import _GENDER_LABELS, OFERTA_PDF_PATH
+from app.bot.handlers.payments_stars import create_course_invoice
 from app.bot.handlers.subscription import _robokassa_available
 from app.bot.handlers.workout_edit import _is_editable
 from app.bot.timezones import TIMEZONE_DISPLAY_LABELS, format_timezone_label
 from app.config import settings
-from app.db.models import ActiveTimerType, BlockType, BodyMetric, Gender, SubscriptionStatus
+from app.db.models import ActiveTimerType, BlockType, BodyMetric, Gender, SubscriptionStatus, User
 from app.db.repositories.achievements import AchievementRepository
 from app.db.repositories.active_timers import ActiveTimerRepository
 from app.db.repositories.baselines import BaselineRepository
@@ -38,6 +41,7 @@ from app.db.repositories.workouts import NextBlockState, WorkoutRepository
 from app.domain.achievements import ACHIEVEMENT_LABELS, AchievementCode, consecutive_streak_length
 from app.domain.anomalies import AnomalyFlags, detect_anomalies
 from app.domain.constants import (
+    COURSE_PRICE_XTR,
     DEFAULT_BIG_BREAK_SECONDS,
     DEFAULT_REST_SECONDS_BLOCK_A,
     DEFAULT_REST_SECONDS_BLOCK_B,
@@ -81,18 +85,20 @@ from app.domain.rules import TrainingReadiness, check_training_readiness
 from app.domain.session import BlockAssignment, BlockLog
 from app.domain.training_session_v2 import SessionOrigin
 from app.domain.wsf import WsfRankThreshold, calculate_wsf_status
+from app.services.course_pass import CoursePassService
 from app.services.elective_log import ElectiveLogService
 from app.services.onboarding import OnboardingService
 from app.services.plan_spacing import MainSpacingService, gap_readiness
-from app.services.program_access import ProgramAccessService
+from app.services.program_access import ProgramAccessService, SubscriptionRequiredError
 from app.services.robokassa import RobokassaClient, RobokassaService
+from app.services.stars import StarsService
 from app.services.subscription import SubscriptionService
 from app.services.training_analytics import resolve_timezone
 from app.services.workout_deletion import delete_cascade_workout, delete_noncascade_workout
 from app.services.workout_log import WorkoutLogService, ensure_active_workout_set
 from app.web.auth import get_validated_init_data
 from app.web.db import get_session
-from app.web.routes_v2 import _require_premium_feature
+from app.web.routes_v2 import _require_premium_feature, _subscription_required
 from app.web.schemas import (
     AchievementItem,
     AnalyticsResponse,
@@ -163,7 +169,21 @@ from app.web.schemas import (
 router = APIRouter(prefix="/api")
 
 
-@router.get("/hello", response_model=HelloResponse)
+def _course_fields(user: User | None) -> dict:
+    paid_course = user.paid_course if user else settings.paid_course_enabled
+    if not paid_course:
+        return {}
+    deadline = user.activation_deadline_at if user else None
+    username = settings.bot_username.strip().lstrip("@")
+    return {
+        "paid_course": True,
+        "price_stars": COURSE_PRICE_XTR,
+        "activation_deadline_at": deadline if deadline and deadline > datetime.now(UTC) else None,
+        "bot_url": f"https://t.me/{username}" if username else None,
+    }
+
+
+@router.get("/hello", response_model=HelloResponse, response_model_exclude_unset=True)
 async def hello(
     init_data: InitData = Depends(get_validated_init_data),
     session: AsyncSession = Depends(get_session, scope="function"),
@@ -192,10 +212,15 @@ async def hello(
     is_admin = settings.is_admin(telegram_id)
 
     user = await UserRepository(session).get_by_telegram_id(telegram_id)
+    course = _course_fields(user)
+    if course:
+        course["purchase_required"] = user is None or (
+            user.onboarding_completed_at is None and not CoursePassService.has_access_or_reserved(user, now=datetime.now(UTC))
+        )
     if user is None:
         return HelloResponse(
             name=name, onboarding_step="not_registered", readiness_status=None, days_since_last_workout=None,
-            is_admin=is_admin,
+            is_admin=is_admin, **course,
         )
 
     if user.onboarding_completed_at is None:
@@ -203,14 +228,14 @@ async def hello(
         step = "questionnaire" if baseline is not None else "baseline"
         return HelloResponse(
             name=name, onboarding_step=step, readiness_status=None, days_since_last_workout=None,
-            is_admin=is_admin,
+            is_admin=is_admin, **course,
         )
 
     history = await WorkoutRepository(session).list_for_user(user.id)
     if not history:
         return HelloResponse(
             name=name, onboarding_step="done", readiness_status=None, days_since_last_workout=None,
-            is_admin=is_admin,
+            is_admin=is_admin, **course,
         )
 
     now = datetime.now(UTC)
@@ -220,7 +245,7 @@ async def hello(
         name=name, onboarding_step="done",
         readiness_status=readiness.status.value,
         days_since_last_workout=readiness.days_since_last_workout,
-        is_admin=is_admin,
+        is_admin=is_admin, **course,
     )
 
 
@@ -283,29 +308,27 @@ async def submit_onboarding_baseline(
     — в отличие от бота, где User заводит /start (app/bot/handlers/start.py),
     Mini App может быть открыта через Menu Button без единого сообщения боту
     вообще, так что рассчитывать на то, что строка уже существует, нельзя.
-    Повторный вызов (например, "Ввести заново" уже ПОСЛЕ отправки — фронтенд
-    так не делает, но сервер не доверяет клиенту) создаёт второй Baseline —
-    тот же эффект, что и повторный /start → замер в боте, не новая проблема
-    этого эндпойнта."""
+    Повторное подтверждение начального замера платного курса возвращает
+    уже сохранённое число и сохраняет исходный срок подписки."""
     telegram_id = init_data.user.id
     users = UserRepository(session)
-    user = await users.get_by_telegram_id(telegram_id)
-    if user is None:
-        # Account identity is the Telegram ID; do not collect the optional public handle.
-        user = await users.create(telegram_id=telegram_id)
+    user = await users.get_or_register(telegram_id)
 
-    await OnboardingService(session).record_baseline_and_start(
-        user_id=user.id, performed_at=datetime.now(UTC), reps=body.reps,
-    )
+    try:
+        baseline, _, _ = await OnboardingService(session).record_baseline_and_start(
+            user_id=user.id, performed_at=datetime.now(UTC), reps=body.reps,
+        )
+    except SubscriptionRequiredError:
+        raise _subscription_required(user) from None
 
-    if body.reps == 0:
+    if baseline.reps == 0:
         motivation_message = texts.MOTIVATION_AFTER_BASELINE_ZERO
-    elif body.reps <= 11:
+    elif baseline.reps <= 11:
         motivation_message = texts.MOTIVATION_AFTER_BASELINE_LOW
     else:
-        motivation_message = texts.MOTIVATION_AFTER_BASELINE_HIGH.format(reps=body.reps)
+        motivation_message = texts.MOTIVATION_AFTER_BASELINE_HIGH.format(reps=baseline.reps)
 
-    return OnboardingBaselineResponse(reps=body.reps, motivation_message=motivation_message)
+    return OnboardingBaselineResponse(reps=baseline.reps, motivation_message=motivation_message)
 
 
 @router.post("/onboarding/questionnaire", response_model=OnboardingQuestionnaireResponse)
@@ -318,7 +341,7 @@ async def submit_onboarding_questionnaire(
 
     Timezone is explicit; gender and birth date are voluntary. Old weight/height
     fields are not persisted even when an older client submits them. Omitting
-    optional fields preserves existing profile/history. No trial rules change.
+    optional fields preserves existing profile/history. The paid cohort receives no automatic trial.
     """
     users = UserRepository(session)
     user = await users.get_by_telegram_id(init_data.user.id)
@@ -326,14 +349,17 @@ async def submit_onboarding_questionnaire(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Baseline not recorded yet")
 
     now = datetime.now(UTC)
-    await OnboardingService(session).complete_questionnaire_and_start_trial(
-        user_id=user.id,
-        gender=Gender(body.gender) if body.gender is not None else None,
-        birth_date=body.birth_date,
-        timezone=body.timezone,
-        now=now,
-    )
-    return OnboardingQuestionnaireResponse(trial_days=TRIAL_DAYS)
+    try:
+        await OnboardingService(session).complete_questionnaire_and_start_trial(
+            user_id=user.id,
+            gender=Gender(body.gender) if body.gender is not None else None,
+            birth_date=body.birth_date,
+            timezone=body.timezone,
+            now=now,
+        )
+    except SubscriptionRequiredError:
+        raise _subscription_required(user) from None
+    return OnboardingQuestionnaireResponse(trial_days=0 if user.paid_course else TRIAL_DAYS)
 
 
 # --- Резины (issue #124, PR 3) -----------------------------------------------------
@@ -736,8 +762,7 @@ async def _resolve_plan_context(
     if user is None:
         return _PlanContext(status="not_onboarded")
 
-    # Legacy-каскад = программа «Подтягивания» — бесплатна навсегда (правило 2026-10-07): решение — единый путь
-    # ProgramAccessService, "no_access" остаётся только на случай, если программу снова сделают платной.
+    # Прежним аккаунтам «Подтягивания» доступны бесплатно, новым нужен активированный курс.
     user = await SubscriptionService(session).refresh_status(user.id, now=now)
     if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=now):
         return _PlanContext(status="no_access")
@@ -1331,7 +1356,7 @@ async def get_analytics(
     )
 
 
-@router.get("/subscription", response_model=SubscriptionResponse)
+@router.get("/subscription", response_model=SubscriptionResponse, response_model_exclude_unset=True)
 async def get_subscription(
     init_data: InitData = Depends(get_validated_init_data),
     session: AsyncSession = Depends(get_session, scope="function"),
@@ -1363,17 +1388,51 @@ async def get_subscription(
                 else None
             )
 
+    course = _course_fields(user)
+    if course:
+        course["can_purchase"] = settings.paid_course_enabled and (
+            user is None or StarsService.can_purchase(user, now=datetime.now(UTC))
+        )
+        course["baseline_required"] = user is None or (
+            user.onboarding_completed_at is None and await BaselineRepository(session).get_latest_for_user(user.id) is None
+        )
+        if user and user.pending_days and CoursePassService.has_access_or_reserved(user, now=datetime.now(UTC)):
+            status_label = "Пора сделать первый замер" if not course["activation_deadline_at"] else "Ожидаем первый замер"
     return SubscriptionResponse(
-        is_onboarded=user is not None,
+        **course,
+        is_onboarded=user is not None and (not course or user.onboarding_completed_at is not None),
         status=status_value,
         status_label=status_label,
         expires_at=expires_at,
         has_access=has_access,
         price_rub=SUBSCRIPTION_PRICE_RUB,
         days=SUBSCRIPTION_DAYS,
-        pricing_text_html=texts.PRICING_TEXT,
-        robokassa_available=_robokassa_available(),
+        pricing_text_html=(
+            f"Разовая оплата — {COURSE_PRICE_XTR} ⭐. 30 дней с первого замера или через 14 дней после покупки, "
+            "что наступит раньше. Продление добавляет 30 дней. Поддержка — /paysupport."
+            if course else texts.PRICING_TEXT
+        ),
+        robokassa_available=not course and _robokassa_available(),
     )
+
+
+@router.post("/subscription/stars", response_model=PaymentLinkResponse)
+async def pay_course(
+    init_data: InitData = Depends(get_validated_init_data),
+    session: AsyncSession = Depends(get_session, scope="function"),
+) -> PaymentLinkResponse:
+    """Issue a one-off invoice before the first measurement. Only the bot credits a verified receipt."""
+    if not settings.paid_course_enabled:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Course sales unavailable")
+    user = await UserRepository(session).get_or_register(init_data.user.id)
+    if not user.paid_course or not StarsService.can_purchase(user, now=datetime.now(UTC)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Check current subscription")
+    try:
+        async with Bot(token=settings.bot_token) as bot:
+            url = await create_course_invoice(bot, user, session)
+    except (TimeoutError, TelegramAPIError) as error:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Invoice unavailable") from error
+    return PaymentLinkResponse(payment_url=url)
 
 
 @router.post("/subscription/pay", response_model=PaymentLinkResponse)
@@ -1396,6 +1455,8 @@ async def pay_subscription(
     user = await UserRepository(session).get_by_telegram_id(init_data.user.id)
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not onboarded")
+    if user.paid_course:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Use Telegram Stars for course access")
     if not _robokassa_available():
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Robokassa is not configured")
 
@@ -1731,8 +1792,7 @@ async def _resolve_backdate_context(session: AsyncSession, telegram_id: int, *, 
     if user is None:
         return _BackdateContext(status="not_onboarded")
 
-    # Legacy-каскад = программа «Подтягивания» — бесплатна навсегда (правило 2026-10-07): решение — единый путь
-    # ProgramAccessService, "no_access" остаётся только на случай, если программу снова сделают платной.
+    # Прежним аккаунтам «Подтягивания» доступны бесплатно, новым нужен активированный курс.
     user = await SubscriptionService(session).refresh_status(user.id, now=now)
     if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=now):
         return _BackdateContext(status="no_access")

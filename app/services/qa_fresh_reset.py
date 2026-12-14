@@ -83,7 +83,7 @@ RESET_STEPS: tuple[tuple[str, str, str], ...] = (
 # Legacy tables archived (not only deleted) before the delete — existing archive tables (b41882a0e3e8).
 ARCHIVED_BEFORE_DELETE = ("blocks", "workouts", "workout_sets", "baselines", "equipment_items")
 # Kept for the caller (identity/entitlement/payments) — never touched.
-PRESERVED_USER_TABLES = frozenset({"users", "subscriptions", "pending_payments"})
+PRESERVED_USER_TABLES = frozenset({"users", "subscriptions", "pending_payments", "course_grants"})
 # System / shared content and global state — never touched; counted before/after.
 SYSTEM_TABLES = frozenset({
     "programs", "program_items", "assessment_protocols", "collections", "collection_items", "media_assets",
@@ -91,6 +91,8 @@ SYSTEM_TABLES = frozenset({
 })
 # users columns that survive; everything else is reset to its model default.
 PRESERVED_USER_COLUMNS = frozenset({
+    "paid_course", "activation_deadline_at", "pending_days",
+    "sales_consent_at", "sales_stage", "sales_last_sent_at", "sales_last_key",
     "id", "telegram_id", "username", "created_at", "subscription_status", "subscription_expires_at",
 })
 # The system rows of mixed tables (owner_user_id IS NULL) — counted as catalogue, never touched.

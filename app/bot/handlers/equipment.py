@@ -1,6 +1,7 @@
 from decimal import Decimal, InvalidOperation
 
 from aiogram import F, Router
+from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -264,7 +265,13 @@ async def handle_equipment_type_choice(callback: CallbackQuery, state: FSMContex
     await callback.answer()
 
 
-@router.callback_query(F.data == "equip_back:type")
+@router.callback_query(
+    StateFilter(
+        EquipmentStates.waiting_for_type, EquipmentStates.waiting_for_value,
+        EquipmentStates.waiting_for_band_choice, EquipmentStates.waiting_for_new_item_name,
+    ),
+    F.data == "equip_back:type",
+)
 async def handle_equipment_back_to_type(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
     # Очередь не изменялась при переходе type -> value/band (позиция в
     # equipment_queue снимается только после успешного выбора) — повторный
@@ -346,7 +353,7 @@ async def handle_band_item_choice(callback: CallbackQuery, state: FSMContext, se
     await callback.answer()
 
 
-@router.callback_query(F.data == "equip_back:band_list")
+@router.callback_query(EquipmentStates.waiting_for_new_item_name, F.data == "equip_back:band_list")
 async def handle_equipment_back_to_band_list(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
     # Достижимо только из шага "новая резина", куда попадают, только когда
     # список уже был непустым (иначе для пустого списка сразу открывается
@@ -377,7 +384,7 @@ async def handle_new_item_name(message: Message, state: FSMContext) -> None:
     await message.answer(texts.EQUIPMENT_BAND_KG_PROMPT, reply_markup=equipment_kg_keyboard("equip_back:new_item_name"))
 
 
-@router.callback_query(F.data == "equip_back:new_item_name")
+@router.callback_query(EquipmentStates.waiting_for_new_item_kg, F.data == "equip_back:new_item_name")
 async def handle_equipment_back_to_name(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(EquipmentStates.waiting_for_new_item_name)
     await callback.message.edit_reply_markup(reply_markup=None)

@@ -12,6 +12,9 @@ export type OnboardingStep = "not_registered" | "baseline" | "questionnaire" | "
 export interface HelloResponse {
   name: string;
   onboarding_step: OnboardingStep;
+  paid_course?: boolean;
+  purchase_required?: boolean;
+  activation_deadline_at?: string | null;
   readiness_status: string | null;
   days_since_last_workout: number | null;
   /** Волна 4 многокурсовой платформы (issue #167) — вкладка "Dashboard"
@@ -515,6 +518,12 @@ export async function fetchAnalytics(initDataRaw: string): Promise<AnalyticsData
  * статический (не пользовательский ввод), безопасен для
  * dangerouslySetInnerHTML. */
 export interface SubscriptionResponse {
+  paid_course?: boolean;
+  baseline_required?: boolean;
+  price_stars?: number | null;
+  activation_deadline_at?: string | null;
+  can_purchase?: boolean;
+  bot_url?: string | null;
   is_onboarded: boolean;
   status: string | null;
   status_label: string | null;
@@ -533,6 +542,10 @@ export interface PaymentLinkResponse {
 
 export async function fetchSubscription(initDataRaw: string): Promise<SubscriptionResponse> {
   return apiGet<SubscriptionResponse>("/api/subscription", initDataRaw);
+}
+
+export async function createStarsInvoice(initDataRaw: string): Promise<PaymentLinkResponse> {
+  return apiPost("/api/subscription/stars", initDataRaw, {});
 }
 
 export async function paySubscription(initDataRaw: string): Promise<PaymentLinkResponse> {

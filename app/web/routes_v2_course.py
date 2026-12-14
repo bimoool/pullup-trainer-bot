@@ -136,7 +136,7 @@ async def _require_course_access(session: AsyncSession, user, inclusion) -> None
     from app.web.routes_v2 import _subscription_required
 
     if not await ProgramAccessService(session).inclusions_training_allowed(user, [inclusion.id], now=datetime.now(UTC)):
-        raise _subscription_required()
+        raise _subscription_required(user)
 
 
 def _too_soon() -> HTTPException:
