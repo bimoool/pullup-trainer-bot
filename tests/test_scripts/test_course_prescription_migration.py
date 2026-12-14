@@ -146,6 +146,9 @@ def test_c_second_upgrade_and_converge_are_noop(scratch_dsn):  # noqa: F811
     _alembic(scratch_dsn, "upgrade", REVISION)  # повторный бэкфилл — детерминированно тот же
     assert _states(scratch_dsn) == first
 
+    # The current repair service loads the full User model. Exercise it on the deployed schema.
+    _alembic(scratch_dsn, "upgrade", "head")
+
     async def converge(apply: bool) -> tuple[int, dict]:
         engine = create_async_engine(scratch_dsn)
         try:
@@ -178,11 +181,13 @@ def test_e_single_head_follows_training_session_v2(scratch_dsn):  # noqa: F811
     from alembic.script import ScriptDirectory
 
     script = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert script.get_heads() == [V5_REVISION]
+    assert script.get_heads() == ["df7a9c5b3201"]
+    assert script.get_revision("df7a9c5b3201").down_revision == "c9d4e5f6a712"
+    assert script.get_revision("c9d4e5f6a712").down_revision == V5_REVISION
     assert script.get_revision(REVISION).down_revision == PRE_REVISION
     assert script.get_revision(V5_REVISION).down_revision == REVISION
     _alembic(scratch_dsn, "upgrade", "head")
-    assert _scalar(scratch_dsn, "SELECT version_num FROM alembic_version") == V5_REVISION
+    assert _scalar(scratch_dsn, "SELECT version_num FROM alembic_version") == "df7a9c5b3201"
 
 
 _SESSION_BLOCK_FACTS = (
@@ -225,3 +230,24 @@ def test_f_v5_revision_is_additive_and_does_not_convert_aged_inclusions(scratch_
     ) == 0
     _alembic(scratch_dsn, "upgrade", V5_REVISION)
     assert _states(scratch_dsn) == states and _scalar(scratch_dsn, _SESSION_BLOCK_FACTS) == blocks
+
+
+def test_paid_course_upgrade_preserves_existing_account_and_pending_order(scratch_dsn):  # noqa: F811
+    _alembic(scratch_dsn, "upgrade", V5_REVISION)
+    _run(_exec(scratch_dsn, """
+        INSERT INTO users (id, telegram_id, timezone, subscription_status, subscription_expires_at)
+        VALUES (1001, 9001, 'UTC', 'active', '2027-01-03 10:00+00');
+        INSERT INTO pending_payments (user_id, provider, external_order_id, days)
+        VALUES (1001, 'robokassa', 'old-order', 30);
+    """))
+    _alembic(scratch_dsn, "upgrade", "head")
+    assert _scalar(scratch_dsn, """
+        SELECT count(*) FROM users u JOIN pending_payments p ON u.id = p.user_id
+         WHERE u.id = 1001 AND u.subscription_status = 'active'
+           AND u.subscription_expires_at = '2027-01-03 10:00+00'
+           AND u.course_cohort IS NULL AND u.return_offer_at IS NULL
+           AND NOT u.paid_course AND u.pending_days = 0 AND u.activation_deadline_at IS NULL
+           AND u.sales_consent_at IS NULL AND u.sales_stage = 0
+           AND p.external_order_id = 'old-order' AND p.status = 'pending' AND p.amount_rub IS NULL
+    """) == 1
+    assert _scalar(scratch_dsn, "SELECT count(*) FROM course_grants") == 0

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import texts
 from app.bot.formatting import calculate_age, format_subscription_status
+from app.bot.handlers.sales import show_offers
 from app.bot.handlers.workout import resolve_rest_day_notice
 from app.bot.keyboards import (
     BOTTOM_MENU_HELP,
@@ -132,11 +133,16 @@ async def handle_help_detailed(callback: CallbackQuery) -> None:
 
 
 @router.callback_query(F.data == "pricing_info")
-async def handle_pricing_info(callback: CallbackQuery) -> None:
+async def handle_pricing_info(callback: CallbackQuery, session: AsyncSession) -> None:
     """Требование модерации Робокассы — тарифы/реквизиты/оферта доступны
     изнутри бота, не только на внешнем канале. Полный текст оферты — файлом
     (не ссылкой на канал), сразу следующим сообщением после текста, в этом
     же действии по кнопке."""
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user and user.paid_course:
+        await show_offers(callback.message, user, session)
+        await callback.answer()
+        return
     await callback.message.answer(texts.PRICING_TEXT)
     await callback.message.answer_document(FSInputFile(OFERTA_PDF_PATH))
     await callback.answer()

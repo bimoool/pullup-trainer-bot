@@ -12,6 +12,7 @@ from decimal import Decimal
 from httpx import ASGITransport, AsyncClient
 
 from app.config import settings
+from app.db.models import EquipmentItem
 from app.db.repositories.baselines import BaselineRepository
 from app.db.repositories.elective_workouts import ElectiveWorkoutRepository
 from app.db.repositories.users import UserRepository
@@ -20,10 +21,13 @@ from app.db.repositories.workouts import WorkoutRepository
 from app.domain.constants import MIN_REST_DAYS, EquipmentType
 from app.domain.electives import ElectiveType
 from app.domain.session import BlockLog
+from app.services.program_access import ProgramAccessService
 from app.services.subscription import SubscriptionService
 from app.web.auth import get_validated_init_data
 from app.web.db import get_session
 from app.web.main import app
+from tests.test_web import test_v2_course_v5 as course
+from tests.test_web.test_v2_course_v5 import clock  # noqa: F401 — фикстура
 
 
 @dataclass
@@ -77,6 +81,11 @@ async def _post_elective_submit(telegram_id: int, session, payload: dict) -> dic
 async def _make_history(session, *, telegram_id: int, performed_at: datetime) -> int:
     user = await UserRepository(session).create(telegram_id=telegram_id, username="tester")
     await SubscriptionService(session).start_trial(user.id, now=datetime.now(UTC))
+    await _legacy_workout(session, user, performed_at)
+    return user.id
+
+
+async def _legacy_workout(session, user, performed_at):
     baseline = await BaselineRepository(session).create(user_id=user.id, performed_at=performed_at, reps=10)
     workout_set = await WorkoutSetRepository(session).create(user_id=user.id, started_from_baseline_id=baseline.id)
     await WorkoutRepository(session).record_workout(
@@ -86,7 +95,76 @@ async def _make_history(session, *, telegram_id: int, performed_at: datetime) ->
         block_a_equipment_type=EquipmentType.WEIGHT, block_a_equipment_value=Decimal("20.0"),
         block_b_equipment_type=EquipmentType.WEIGHT, block_b_equipment_value=Decimal("20.0"),
     )
-    return user.id
+
+
+async def test_v5_elective_uses_current_a_target_after_b(session, user, clock):  # noqa: F811
+    inclusion = await course._setup_weighted(session, user, await course._pullups(session))
+    assert (await _get_elective_plan(user.telegram_id, session))["status"] == "needs_first_workout"
+    await course._cycle(session, user, clock, 0, [[17, 17, 17, 19], [5] * 5])
+    assert (await _get_elective_plan(user.telegram_id, session))["status"] == "ready"
+    await course._cycle(session, user, clock, 1, [[5] * 15, [3] * 5])
+
+    plan = await _get_elective_plan(user.telegram_id, session)
+    assert plan["equipment_label"] == "собственный вес"
+    volume = next(item for item in plan["available_types"] if item["value"] == "volume_target")
+    assert volume["volume_goal"] == 18 * 5
+    payload = {"elective_type": "volume_target", "total_reps": 60}
+    assert (await _post_elective_submit(user.telegram_id, session, payload))["status"] == "ok"
+    [elective] = await ElectiveWorkoutRepository(session).list_for_user(user.id)
+    assert elective.equipment_type == EquipmentType.BODYWEIGHT
+    await session.refresh(inclusion)
+    assert inclusion.progression_state_rev == 2
+
+
+async def test_native_step_elective_uses_current_volume_block(session, user, clock):  # noqa: F811
+    inclusion = await course._enrol(session, user, await course._pullups(session), program_version="pullups_legacy_step")
+    await course._cycle(session, user, clock, 0, [[10, 10, 10, 12], [3, 3, 3, 3, 6]])
+    await session.refresh(inclusion)
+    plan = await _get_elective_plan(user.telegram_id, session)
+    volume = next(item for item in plan["available_types"] if item["value"] == "volume_target")
+    assert volume["volume_goal"] == inclusion.progression_state["block_a"]["target"] * 5
+
+
+async def test_latest_structured_workout_chooses_equipment_with_mixed_history(session, user, clock):  # noqa: F811
+    band = EquipmentItem(user_id=user.id, name="Красная", position=0)
+    session.add(band)
+    await session.flush()
+    await course._enrol(session, user, await course._pullups(session), fresh_max=4, course_inputs={
+        "volume_capacity": 10, "volume_assistance": course._band(band, "красная"),
+        "strength_assistance": {"kind": "bodyweight"},
+    })
+    await _legacy_workout(session, user, course.MON - timedelta(days=7))
+    await course._cycle(session, user, clock, 0, [[7, 7, 7, 9], [5, 5, 5, 5, 5]])
+    payload = {"elective_type": "volume_target", "total_reps": 33}
+    assert (await _post_elective_submit(user.telegram_id, session, payload))["status"] == "ok"
+    [entry] = await ElectiveWorkoutRepository(session).list_for_user(user.id)
+    assert (entry.equipment_type, entry.equipment_item_id, entry.equipment_item_name) == (
+        EquipmentType.BAND, band.id, band.name,
+    )
+    await _legacy_workout(session, user, course.MON + timedelta(days=7))
+    plan = await _get_elective_plan(user.telegram_id, session)
+    assert "20" in plan["equipment_label"]
+
+
+async def test_program_access_is_required_for_both_endpoints(session, user, monkeypatch):
+    monkeypatch.setattr(ProgramAccessService, "legacy_pullup_cascade_allowed", staticmethod(lambda user, *, now: False))
+    _override_dependencies(session, user.telegram_id)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get("/api/elective/plan")).status_code == 402
+            payload = {"elective_type": "volume_target", "total_reps": 30}
+            assert (await client.post("/api/elective/submit", json=payload)).status_code == 402
+    finally:
+        app.dependency_overrides.clear()
+    assert not await ElectiveWorkoutRepository(session).list_for_user(user.id)
+
+
+async def test_repeated_submit_cannot_repeat_a_format(session):
+    user_id = await _make_history(session, telegram_id=4555, performed_at=datetime.now(UTC))
+    payload = {"elective_type": "volume_target", "total_reps": 30}
+    assert (await _post_elective_submit(4555, session, payload))["status"] == "ok"
+    assert (await _post_elective_submit(4555, session, payload))["status"] == "type_unavailable"
+    assert len(await ElectiveWorkoutRepository(session).list_for_user(user_id)) == 1
 
 
 async def test_plan_not_onboarded(session):

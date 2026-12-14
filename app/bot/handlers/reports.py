@@ -92,7 +92,7 @@ async def handle_export_xlsx(callback: CallbackQuery, session: AsyncSession) -> 
     user = await users.get_by_telegram_id(callback.from_user.id)
     # Решение владельца 2026-10-17 (уточнение): экспорт истории — по подписке (кнопка видна; просмотр — бесплатно).
     if not ProgramAccessService.premium_feature_allowed(user, now=datetime.now(UTC)):
-        await send_premium_feature_paywall(callback.message, texts.PREMIUM_FEATURE_EXPORT)
+        await send_premium_feature_paywall(callback.message, texts.PREMIUM_FEATURE_EXPORT, user, session)
         await callback.answer()
         return
 

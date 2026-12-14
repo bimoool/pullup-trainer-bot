@@ -1,14 +1,29 @@
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Subscription, SubscriptionSource, SubscriptionStatus
+from app.db.models import Subscription, SubscriptionSource, SubscriptionStatus, User
 
 
 class SubscriptionRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def payment_owner_for_update(
+        self, source: SubscriptionSource, payment_reference: str
+    ) -> int | None:
+        """Serialize charge delivery even when there is no subscription row yet."""
+        key = f"subscription:{source.value}:{payment_reference}"
+        await self._session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+        # Older installations may already have duplicates. Counting the first
+        # receipt prevents an additional grant and preserves the full history.
+        return await self._session.scalar(
+            select(Subscription.user_id)
+            .where(Subscription.source == source, Subscription.payment_reference == payment_reference)
+            .order_by(Subscription.id)
+            .limit(1)
+        )
 
     async def create(
         self,
@@ -56,3 +71,23 @@ class SubscriptionRepository:
             select(Subscription).where(Subscription.id > after_id).order_by(Subscription.id).limit(limit),
         )
         return list(result.scalars().all())
+
+    async def reserve(self, user: User, *, deadline: datetime, days: int) -> None:
+        user.activation_deadline_at = deadline
+        user.pending_days = days
+        await self._session.flush()
+
+    async def activate_at_baseline(self, user: User, *, deadline: datetime, start: datetime) -> None:
+        """Move the entire reserved chain, including early renewals, under the user lock."""
+        unused = deadline - start
+        if unused:
+            periods = await self._session.scalars(
+                select(Subscription).where(Subscription.user_id == user.id, Subscription.started_at >= deadline)
+            )
+            for period in periods:
+                period.started_at -= unused
+                period.ends_at -= unused
+            user.subscription_expires_at -= unused
+        user.activation_deadline_at = None
+        user.pending_days = 0
+        await self._session.flush()

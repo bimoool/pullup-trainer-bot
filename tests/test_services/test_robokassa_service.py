@@ -26,7 +26,7 @@ class FakeRobokassaClient:
         self.built_urls.append({"out_sum": out_sum, "inv_id": inv_id, "description": description})
         return f"https://auth.robokassa.ru/Merchant/Index.aspx?InvId={inv_id}"
 
-    async def get_operation_state(self, inv_id: int) -> str:
+    async def get_operation_state(self, inv_id: int, *, expected_rub: int | None) -> str:
         outcome = self.statuses.get(inv_id, "pending")
         if isinstance(outcome, Exception):
             raise outcome

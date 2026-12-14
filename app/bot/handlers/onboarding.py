@@ -6,11 +6,13 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import texts
+from app.bot.handlers.subscription import send_paywall
 from app.bot.keyboards import baseline_confirm_keyboard, gender_keyboard
 from app.bot.parsing import MAX_REPS
 from app.bot.states import OnboardingStates
 from app.db.repositories.users import UserRepository
 from app.services.onboarding import OnboardingService
+from app.services.program_access import SubscriptionRequiredError
 
 router = Router()
 
@@ -65,7 +67,16 @@ async def handle_baseline_confirm(callback: CallbackQuery, state: FSMContext, se
     user = await users.get_by_telegram_id(callback.from_user.id)
 
     onboarding = OnboardingService(session)
-    await onboarding.record_baseline_and_start(user_id=user.id, performed_at=datetime.now(UTC), reps=reps)
+    try:
+        baseline, _, _ = await onboarding.record_baseline_and_start(
+            user_id=user.id, performed_at=datetime.now(UTC), reps=reps,
+        )
+        reps = baseline.reps
+    except SubscriptionRequiredError:
+        await state.clear()
+        await send_paywall(callback.message, user, session)
+        await callback.answer()
+        return
 
     await callback.message.edit_reply_markup(reply_markup=None)
 

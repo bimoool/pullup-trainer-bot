@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 
 from aiogram import F, Router
+from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,8 +56,11 @@ async def handle_free_workout_start(callback: CallbackQuery, state: FSMContext, 
     # Решение 2026-10-17: свободные подтягивания — доп. тренировка вне программы, Premium (кнопка видна всем;
     # гейт — у входа). Уже начатый ввод дописывается и сохраняется без повторной проверки.
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
-    if user is None or not ProgramAccessService.premium_feature_allowed(user, now=datetime.now(UTC)):
-        await send_premium_feature_paywall(callback.message, texts.PREMIUM_FEATURE_FREE_WORKOUT)
+    if user is None:
+        await callback.answer("Сначала нажмите /start.", show_alert=True)
+        return
+    if not ProgramAccessService.premium_feature_allowed(user, now=datetime.now(UTC)):
+        await send_premium_feature_paywall(callback.message, texts.PREMIUM_FEATURE_FREE_WORKOUT, user, session)
         await callback.answer()
         return
     await state.set_state(FreeWorkoutStates.waiting_for_equipment_type)
@@ -124,7 +128,7 @@ async def handle_free_workout_band_offer_yes(callback: CallbackQuery, state: FSM
     await callback.answer()
 
 
-@router.callback_query(F.data == "free_workout_back:type")
+@router.callback_query(StateFilter(FreeWorkoutStates), F.data == "free_workout_back:type")
 async def handle_free_workout_back_to_type(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(FreeWorkoutStates.waiting_for_equipment_type)
     await callback.message.edit_reply_markup(reply_markup=None)
@@ -169,7 +173,7 @@ async def handle_free_workout_band_choice(callback: CallbackQuery, state: FSMCon
     await callback.answer()
 
 
-@router.callback_query(F.data == "free_workout_back:band_list")
+@router.callback_query(FreeWorkoutStates.waiting_for_new_item_name, F.data == "free_workout_back:band_list")
 async def handle_free_workout_back_to_band_list(
     callback: CallbackQuery, state: FSMContext, session: AsyncSession,
 ) -> None:
@@ -199,7 +203,7 @@ async def handle_free_workout_new_item_name(message: Message, state: FSMContext)
     )
 
 
-@router.callback_query(F.data == "free_workout_back:new_item_name")
+@router.callback_query(FreeWorkoutStates.waiting_for_new_item_kg, F.data == "free_workout_back:new_item_name")
 async def handle_free_workout_back_to_name(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(FreeWorkoutStates.waiting_for_new_item_name)
     await callback.message.edit_reply_markup(reply_markup=None)

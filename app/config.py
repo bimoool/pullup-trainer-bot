@@ -14,6 +14,9 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
     admin_ids: str = ""
+    paid_course_enabled: bool = False
+    course_shop_origin: str = ""  # Separate HTTPS shop, disabled unless explicitly configured.
+    bot_username: str = ""
     admin_sheet_url: str = ""
     robokassa_merchant_login: str = ""
     robokassa_password_1: str = ""

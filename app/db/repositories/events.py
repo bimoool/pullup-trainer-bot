@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +15,24 @@ class EventRepository:
         self._session.add(event)
         await self._session.flush()
         return event
+
+    async def course_invoice(self, user_id: int, invoice_id: int) -> Event | None:
+        return await self._session.scalar(
+            select(Event).where(
+                Event.id == invoice_id,
+                Event.user_id == user_id,
+                Event.event_type == "course_invoice_issued",
+            )
+        )
+
+    async def course_checkout_in_progress(self, user_id: int, *, since: datetime) -> bool:
+        """Check under the user lock. Another link must not start a parallel checkout."""
+        checking_out = select(Event.id).where(
+            Event.user_id == user_id,
+            Event.event_type == "course_checkout_approved",
+            Event.created_at >= since,
+        )
+        return bool(await self._session.scalar(select(checking_out.exists())))
 
     async def list_for_user(self, user_id: int, *, limit: int = 100) -> list[Event]:
         result = await self._session.execute(

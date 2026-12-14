@@ -20,6 +20,16 @@ def _configure_robokassa(monkeypatch) -> None:
     monkeypatch.setattr(settings, "robokassa_password_2", "pass2")
 
 
+async def test_old_card_callback_needs_a_configured_provider(session, user, bot, dispatcher, monkeypatch):
+    _configure_robokassa(monkeypatch)
+    monkeypatch.setattr(settings, "robokassa_password_2", "")
+    await dispatcher.feed_update(
+        bot, _callback_update(telegram_id=user.telegram_id, data="pay_robokassa"), session=session,
+    )
+    assert await PendingPaymentRepository(session).list_pending() == []
+    assert not any(isinstance(m, SendMessage) for m in bot.session.sent_methods)
+
+
 async def test_admin_menu_lists_test_payment_button(
     session, user: User, bot: Bot, dispatcher: Dispatcher, monkeypatch,
 ):
@@ -76,6 +86,7 @@ async def test_test_payment_creates_one_rub_link_for_admin(
     assert len(pending) == 1
     assert pending[0].status == PendingPaymentStatus.PENDING
     assert pending[0].days == 30  # обычный срок подписки, диагностика меняет только сумму
+    assert pending[0].amount_rub == ADMIN_TEST_PAYMENT_AMOUNT_RUB
 
     [sent] = [
         m for m in bot.session.sent_methods
@@ -100,6 +111,7 @@ async def test_regular_paywall_link_unaffected_by_test_payment_defaults(
     pending = await PendingPaymentRepository(session).list_pending()
     assert len(pending) == 1
     assert pending[0].days == 30
+    assert pending[0].amount_rub == 990
 
     [sent] = [
         m for m in bot.session.sent_methods

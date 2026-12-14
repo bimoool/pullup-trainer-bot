@@ -18,12 +18,11 @@ export function SubscriptionRequiredSheet({ message, onOpenSubscription, onClose
       <div className="subscription-required-sheet" data-testid="subscription-required-sheet">
         <h2 className="subscription-required-title">Нужна подписка</h2>
         <p className="screen-message">
-          {message ?? "Эта функция доступна с подпиской. Программа «Подтягивания» остаётся бесплатной."}
+          {message ?? "Эта функция доступна с подпиской."}
         </p>
         <p className="screen-message">
-          Бесплатно без ограничений: программа «Подтягивания» — тесты, основные тренировки, её факультативы, план,
-          история и прогресс. Дополнительные занятия, свои упражнения и тренировки, другие программы и экспорт
-          истории — по подписке. Введённые данные на экране сохранены.
+          Оплату и срок доступа можно проверить в разделе «Подписка». После оплаты вернись сюда и повтори действие.
+          Данные в форме сохранятся.
         </p>
         <Button className="action-button vs-primary" size="l" stretched onClick={onOpenSubscription}>
           Открыть подписку
@@ -42,8 +41,7 @@ export function PremiumFeatureNotice({ feature }: { feature: string }) {
   return (
     <div className="premium-feature-notice" data-testid="premium-feature-notice" role="note">
       <p className="screen-message">
-        {feature} — по подписке. Программа «Подтягивания» остаётся бесплатной: тесты, основные тренировки, план и
-        история доступны без оплаты.
+        {feature} — по подписке. Открой условия и проверь срок доступа.
       </p>
       <Button className="action-button vs-primary" size="m" stretched onClick={openSubscriptionScreen}>
         Открыть подписку

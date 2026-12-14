@@ -11,7 +11,7 @@ from app.db.base import async_session_factory
 from app.db.models import PendingPayment
 from app.db.repositories.users import UserRepository
 from app.diagnostics import safe_exception_trace
-from app.services.robokassa import RobokassaClient, RobokassaService
+from app.services.robokassa import COURSE_ORDER_PREFIX, RobokassaClient, RobokassaService
 
 logger = logging.getLogger(__name__)
 
@@ -20,8 +20,7 @@ JOB_ID = "robokassa_sync"
 
 
 async def sync_robokassa_payments(bot: Bot) -> None:
-    """Своя сессия, коммит по итогам прохода, уведомление пользователю при
-    подтверждении.
+    """Каждый заказ сохраняется отдельной транзакцией до уведомления.
 
     Без merchant_login/password_1/password_2 в конфиге список pending-заказов
     для этого провайдера всегда пуст (кнопка оплаты Робокассой скрыта, пока
@@ -41,19 +40,21 @@ async def sync_robokassa_payments(bot: Bot) -> None:
             if user is None:
                 return
             try:
-                await bot.send_message(user.telegram_id, texts.CARD_PAYMENT_CONFIRMED)
-            except TelegramAPIError as exception:
-                logger.warning("robokassa_sync: failed to notify user %s; %s", user.telegram_id, safe_exception_trace(exception))
+                message = texts.CARD_PAYMENT_CONFIRMED
+                if payment.external_order_id.startswith(COURSE_ORDER_PREFIX):
+                    message = (
+                        "Оплата подтверждена. На первый замер есть 14 дней. Срок в 30 дней начнётся "
+                        "с замера или автоматически через 14 дней после оплаты. Открыть курс — /start."
+                        if user.activation_deadline_at and user.activation_deadline_at > datetime.now(UTC)
+                        else "Оплата подтверждена. Добавили 30 дней тренировок. Открыть курс — /start."
+                    )
+                await bot.send_message(user.telegram_id, message)
+            except (TelegramAPIError, TimeoutError) as exception:
+                logger.warning("robokassa_sync: notification failed; %s", safe_exception_trace(exception))
             else:
-                # Раньше лога успеха не было вовсе — при диагностике первого
-                # живого платежа доставку пришлось подтверждать вручную,
-                # глядя в свой чат с ботом, поскольку "нет warning" не
-                # доказывает "сообщение реально дошло" настолько же прямо,
-                # как явная запись.
-                logger.info("robokassa_sync: notified user %s of confirmed payment %s", user.telegram_id, payment.id)
+                logger.info("robokassa_sync: confirmation delivered")
 
         confirmed = await service.sync_pending_payments(now=datetime.now(UTC), on_confirmed=_notify)
-        await session.commit()
     if confirmed:
         logger.info("robokassa_sync: confirmed %s payment(s)", confirmed)
 

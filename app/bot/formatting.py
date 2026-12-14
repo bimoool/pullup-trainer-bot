@@ -29,6 +29,8 @@ def format_subscription_status(user: User, *, show_expired_date: bool = False) -
     при решении, продлевать ли и на сколько; в Профиле пользователя
     сознательно не показывается, оставляем прежнее поведение) добавляет
     дату и для EXPIRED."""
+    if getattr(user, "course_cohort", None) == "retained":
+        return "Бесплатный доступ без ограничения срока"
     label = SUBSCRIPTION_STATUS_LABELS[user.subscription_status]
     if user.subscription_expires_at is not None and user.subscription_status in (
         SubscriptionStatus.TRIAL, SubscriptionStatus.ACTIVE,

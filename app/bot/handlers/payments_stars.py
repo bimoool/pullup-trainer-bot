@@ -1,58 +1,212 @@
+import logging
 from datetime import UTC, datetime
 
-from aiogram import F, Router
-from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LabeledPrice,
+    Message,
+    PreCheckoutQuery,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import texts
-from app.bot.keyboards import payment_link_keyboard
-from app.db.models import SubscriptionSource
+from app.bot.keyboards import cancel_keyboard, payment_link_keyboard
+from app.bot.states import FeedbackStates
+from app.config import settings
+from app.db.models import User
+from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.db.repositories.users import UserRepository
-from app.domain.constants import SUBSCRIPTION_DAYS
-from app.services.subscription import SubscriptionService
+from app.domain.constants import COURSE_PRICE_XTR, SUBSCRIPTION_DAYS
+from app.services.course_pass import CoursePassService
+from app.services.stars import (
+    STARS_PRICE,
+    SUBSCRIPTION_PAYLOAD_PREFIX,
+    InvalidStarsReceipt,
+    StarsService,
+)
 
 router = Router()
-
-# 900 XTR — согласовано с пользователем при утверждении v2-респека
-# (ориентир: сопоставимо с тарифом оплаты картой, 990₽/мес, по курсу Stars
-# на момент согласования). Не привязано автоматически к курсу — если Telegram
-# изменит курс XTR или цена в рублях поменяется, число нужно поправить руками.
-STARS_PRICE = 900
-STARS_SUBSCRIPTION_PERIOD_SECONDS = 30 * 24 * 60 * 60  # нативный период подписки Stars — 30 дней
-
-SUBSCRIPTION_PAYLOAD_PREFIX = "subscription:"
+logger = logging.getLogger(__name__)
+STARS_SUBSCRIPTION_PERIOD_SECONDS = 30 * 24 * 60 * 60
 
 
-@router.callback_query(F.data == "pay_stars")
-async def handle_pay_stars(callback: CallbackQuery) -> None:
-    link = await callback.bot.create_invoice_link(
-        title=texts.STARS_INVOICE_TITLE,
-        description=texts.STARS_INVOICE_DESCRIPTION.format(days=SUBSCRIPTION_DAYS),
-        payload=f"{SUBSCRIPTION_PAYLOAD_PREFIX}{callback.from_user.id}",
+async def create_course_invoice(bot: Bot, user: User, session: AsyncSession) -> str:
+    """One-off Stars invoice. Persist its owner and price before sharing the link."""
+    now = datetime.now(UTC)
+    if (
+        not settings.paid_course_enabled
+        or not user.paid_course
+        or not StarsService.can_purchase(user, now=now)
+    ):
+        raise ValueError("Course sales unavailable")
+    payload = await StarsService(session).issue(user)
+    if await CoursePassService(session).is_first_pass(user, now=now):
+        description = (
+            "Разовая оплата. На первый замер даётся 14 дней. Доступ на 30 дней "
+            "начнётся с замера или автоматически через 14 дней."
+        )
+    else:
+        description = (
+            "Разовое продление на 30 дней. Если доступ ещё действует, добавим дни к остатку. "
+            "Если срок истёк, доступ начнётся сразу после оплаты."
+        )
+    return await bot.create_invoice_link(
+        title="Турникмэн · 30 дней",
+        description=description,
+        payload=payload,
         currency="XTR",
-        prices=[LabeledPrice(label=texts.STARS_INVOICE_LABEL, amount=STARS_PRICE)],
-        subscription_period=STARS_SUBSCRIPTION_PERIOD_SECONDS,
+        prices=[LabeledPrice(label="Подтягивания · 30 дней", amount=COURSE_PRICE_XTR)],
     )
-    await callback.message.answer(texts.STARS_PAYMENT_LINK_SENT, reply_markup=payment_link_keyboard(link))
+
+
+@router.callback_query(F.data == "course_methods", F.message.chat.type == "private")
+async def course_methods(callback: CallbackQuery, session: AsyncSession) -> None:
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if (
+        user is None or callback.message.chat.id != user.telegram_id
+        or not settings.paid_course_enabled or not user.paid_course
+        or not StarsService.can_purchase(user, now=datetime.now(UTC))
+    ):
+        await callback.answer("Проверь свой доступ через /start.", show_alert=True)
+        return
+    if await PendingPaymentRepository(session).open_robokassa_order(user.id):
+        await callback.answer("Платёж ещё проверяется. Повторно платить не нужно.", show_alert=True)
+        return
+    button = InlineKeyboardButton(text=f"Оплатить {COURSE_PRICE_XTR} ⭐", callback_data="pay_course")
+    await callback.message.answer(
+        f"В Telegram можно оплатить 30 дней за {COURSE_PRICE_XTR} Stars. Без автопродления.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.in_({"pay_stars", "pay_course"}), F.message.chat.type == "private")
+async def handle_pay_stars(callback: CallbackQuery, session: AsyncSession) -> None:
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None or (callback.data == "pay_course" and not user.paid_course):
+        await callback.answer("Открой свой тариф через /start.", show_alert=True)
+        return
+    if not StarsService.can_purchase(user, now=datetime.now(UTC)):
+        await callback.answer("Доступ уже есть. Проверь его через /start.", show_alert=True)
+        return
+    if user.paid_course:
+        if not settings.paid_course_enabled:
+            await callback.answer("Оплата курса временно недоступна.", show_alert=True)
+            return
+        if await PendingPaymentRepository(session).open_robokassa_order(user.id):
+            await callback.answer("Платёж ещё проверяется. Повторно платить не нужно.", show_alert=True)
+            return
+        try:
+            link = await create_course_invoice(callback.bot, user, session)
+        except (TelegramAPIError, TimeoutError) as error:
+            # Do not let a failed invoice suppress reminders or appear as an open checkout.
+            await session.rollback()
+            logger.warning("Course invoice creation failed: %s", type(error).__name__)
+            await callback.answer("Не удалось создать счёт. Попробуй позже.", show_alert=True)
+            return
+        await session.commit()
+    else:
+        link = await callback.bot.create_invoice_link(
+            title=texts.STARS_INVOICE_TITLE,
+            description=texts.STARS_INVOICE_DESCRIPTION.format(days=SUBSCRIPTION_DAYS),
+            payload=f"{SUBSCRIPTION_PAYLOAD_PREFIX}{callback.from_user.id}",
+            currency="XTR",
+            prices=[LabeledPrice(label=texts.STARS_INVOICE_LABEL, amount=STARS_PRICE)],
+            subscription_period=STARS_SUBSCRIPTION_PERIOD_SECONDS,
+        )
+    await callback.message.answer(
+        texts.STARS_PAYMENT_LINK_SENT, reply_markup=payment_link_keyboard(link)
+    )
     await callback.answer()
 
 
 @router.pre_checkout_query()
-async def handle_pre_checkout(pre_checkout_query: PreCheckoutQuery) -> None:
-    await pre_checkout_query.answer(ok=True)
+async def handle_pre_checkout(pre_checkout_query: PreCheckoutQuery, session: AsyncSession) -> None:
+    approved = await StarsService(session).approve(
+        pre_checkout_query.from_user.id,
+        payload=pre_checkout_query.invoice_payload,
+        currency=pre_checkout_query.currency,
+        amount=pre_checkout_query.total_amount,
+        course_enabled=settings.paid_course_enabled,
+        now=datetime.now(UTC),
+    )
+    if approved:
+        await session.commit()
+        await pre_checkout_query.answer(ok=True)
+    else:
+        await pre_checkout_query.answer(
+            ok=False,
+            error_message="Счёт недоступен. Проверь подписку через /start. Если звёзды списаны, напиши /paysupport.",
+        )
 
 
 @router.message(F.successful_payment)
 async def handle_successful_payment(message: Message, session: AsyncSession) -> None:
-    users = UserRepository(session)
-    user = await users.get_by_telegram_id(message.from_user.id)
+    payment = message.successful_payment
+    try:
+        user = await StarsService(session).confirm(
+            message.from_user.id,
+            payload=payment.invoice_payload,
+            currency=payment.currency,
+            amount=payment.total_amount,
+            charge_id=payment.telegram_payment_charge_id,
+            recurring=bool(
+                payment.is_recurring
+                or payment.is_first_recurring
+                or payment.subscription_expiration_date is not None
+            ),
+            now=datetime.now(UTC),
+        )
+    except InvalidStarsReceipt:
+        logger.error("Stars receipt requires reconciliation")
+        if message.chat.type != "private":
+            return
+        await message.answer("Нужно проверить платёж. Не оплачивай повторно, напиши /paysupport.")
+        return
+    if user is None:
+        return
 
-    subscriptions = SubscriptionService(session)
-    await subscriptions.extend(
-        user.id,
-        now=datetime.now(UTC),
-        days=SUBSCRIPTION_DAYS,
-        source=SubscriptionSource.STARS,
-        payment_reference=message.successful_payment.telegram_payment_charge_id,
+    # Telegram may not let us deliver a message to this account. Its access
+    # must already be durable before the first outgoing request.
+    await session.commit()
+    if message.chat.type != "private":
+        return
+    confirmation = texts.STARS_PAYMENT_CONFIRMED
+    markup = None
+    if user.pending_days > 0 and user.activation_deadline_at is not None:
+        deadline = user.activation_deadline_at.astimezone(UTC).strftime("%d.%m.%Y %H:%M UTC")
+        confirmation = (
+            f"Оплата прошла. У тебя {user.pending_days} дней тренировок. "
+            f"Сделай первый замер, когда будешь готов. Срок начнётся с замера или {deadline}."
+        )
+        if user.activation_deadline_at <= datetime.now(UTC):
+            confirmation = "Оплата прошла. Срок уже идёт. Сделай замер, чтобы получить первую тренировку."
+        markup = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="Начать замер", callback_data="course_measure")]
+            ]
+        )
+    try:
+        await message.answer(confirmation, reply_markup=markup)
+    except (TelegramAPIError, TimeoutError) as error:
+        logger.warning("Stars confirmation delivery failed: %s", type(error).__name__)
+
+
+@router.message(Command("paysupport"), F.chat.type == "private")
+async def handle_pay_support(message: Message, state: FSMContext, session: AsyncSession) -> None:
+    user = await UserRepository(session).get_by_telegram_id(message.from_user.id)
+    if user is None:
+        await message.answer("Сначала открой бота через /start, затем отправь /paysupport.")
+        return
+    await state.set_state(FeedbackStates.waiting_for_text)
+    await message.answer(
+        "Опиши проблему с оплатой одним сообщением. Укажи дату, сумму и способ оплаты. "
+        "Не отправляй данные карты, пароли и коды подтверждения. Поддержка ответит здесь.",
+        reply_markup=cancel_keyboard(),
     )
-    await message.answer(texts.STARS_PAYMENT_CONFIRMED)

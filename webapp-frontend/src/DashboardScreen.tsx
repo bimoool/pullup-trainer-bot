@@ -27,6 +27,7 @@ import { STATUS_MESSAGES } from "./WorkoutScreen";
 import { ActionSheet, MoreButton, PlanProgressBar, type SheetAction } from "./ActionSheet";
 import { AddToPlanScreen } from "./AddToPlanScreen";
 import { CustomPlanScreen } from "./CustomPlanScreen";
+import { ElectiveScreen } from "./ElectiveScreen";
 import { MovePlanItemScreen } from "./MovePlanItemScreen";
 import { MyWorkoutsScreen } from "./MyWorkoutsScreen";
 import { WorkoutDetailScreen } from "./WorkoutDetailScreen";
@@ -239,6 +240,7 @@ function toPlanState(data: TrainingPlanResponseV2 | null): PlanState {
 type MyWorkoutsView =
   | { kind: "closed" }
   | { kind: "custom-plan" }
+  | { kind: "elective" }
   | { kind: "list" }
   | { kind: "create" }
   | { kind: "detail"; workoutId: number }
@@ -645,6 +647,10 @@ export function DashboardScreen({ initDataRaw, onStartSession, onStartWorkout, o
   // Phase C4a (issue #188) — «Мои тренировки» swap, до loading/error
   // ранних return'ов выше: не зависит от Plans-данных вообще, доступен
   // даже если /api/v2/dashboard ещё грузится/упал.
+  if (myWorkoutsView.kind === "elective") {
+    const close = () => setMyWorkoutsView({ kind: "closed" });
+    return <ElectiveScreen initDataRaw={initDataRaw} onCancel={close} onDone={close} />;
+  }
   if (myWorkoutsView.kind === "custom-plan") {
     return (
       <CustomPlanScreen
@@ -906,7 +912,13 @@ export function DashboardScreen({ initDataRaw, onStartSession, onStartWorkout, o
       </div>
       {/* issue #304 — минимальный вход «Свой план» (объём по неделям); отдельной строкой — шапка «Планов»
           на 320px уже занята названием и «Мои тренировки». */}
-      <div className="plans-custom-plan-entry">
+      <div className="plans-custom-plan-entry" style={{ display: "flex", flexWrap: "wrap" }}>
+        <Button
+          className="action-button" size="s" mode="bezeled" data-testid="plans-elective"
+          onClick={() => setMyWorkoutsView({ kind: "elective" })}
+        >
+          Факультатив
+        </Button>
         <Button
           className="action-button" size="s" mode="plain" data-testid="plans-custom-plan"
           onClick={() => setMyWorkoutsView({ kind: "custom-plan" })}

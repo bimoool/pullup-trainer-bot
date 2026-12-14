@@ -171,6 +171,7 @@ TRIAL_DAYS: int = 7
 # и Robokassa, и Stars (payments_stars.py) ссылаются на неё одинаково,
 # провайдер-специфичного смысла в ней нет.
 SUBSCRIPTION_PRICE_RUB: int = 990
+COURSE_PRICE_XTR: int = 500
 SUBSCRIPTION_DAYS: int = 30
 SUBSCRIPTION_DESCRIPTION: str = f"Доступ на {SUBSCRIPTION_DAYS} дней"
 

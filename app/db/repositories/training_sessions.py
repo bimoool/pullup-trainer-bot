@@ -11,12 +11,15 @@ from app.db.models_program import (
     Exercise,
     ExerciseCategory,
     PlanItem,
+    Program,
+    ProgramInclusion,
     SessionBlock,
     SessionPhase,
     SessionPlanItem,
     SessionStatus,
     SetLog,
     SetTarget,
+    TrainingPlan,
     TrainingSession,
 )
 from app.domain.constants import ExerciseType
@@ -1273,6 +1276,25 @@ class TrainingSessionRepository:
             TrainingSession.superseded_at.is_(None),
             or_(credited_main, and_(role_block_with_log, ~manual_record)),
         )
+
+    async def latest_pullup_progression(self, user_id: int) -> tuple[datetime, dict] | None:
+        """Прогрессия именно того курса, где прошла последняя основная тренировка подтягиваний."""
+        result = await self._session.execute(
+            select(TrainingSession.performed_at, ProgramInclusion.progression_state)
+            .select_from(TrainingSession)
+            .join(ProgramInclusion, ProgramInclusion.id == TrainingSession.program_inclusion_id)
+            .join(TrainingPlan, TrainingPlan.id == ProgramInclusion.training_plan_id)
+            .join(Program, Program.id == ProgramInclusion.program_id)
+            .where(
+                TrainingSession.user_id == user_id, TrainingPlan.user_id == user_id,
+                Program.category == "pull_ups", self.main_session_predicate(),
+                TrainingSession.origin.is_distinct_from(SessionOrigin.LEGACY_BACKFILL.value),
+            )
+            .order_by(TrainingSession.performed_at.desc(), TrainingSession.id.desc())
+            .limit(1),
+        )
+        row = result.first()
+        return (row[0], row[1] or {}) if row else None
 
     async def latest_main_session_at(self, user_id: int, *, through: datetime | None = None) -> datetime | None:
         query = select(func.max(TrainingSession.performed_at)).where(

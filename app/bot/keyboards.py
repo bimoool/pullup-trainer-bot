@@ -523,6 +523,8 @@ def admin_menu_keyboard(sheet_url: str) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="📊 Воронка", callback_data="admin_funnel")
     builder.button(text="👥 Пользователи", callback_data="admin_users")
+    if settings.paid_course_enabled:
+        builder.button(text="🎓 Заявки на грант", callback_data="admin_grants")
     builder.button(text="📢 Рассылка всем", callback_data="admin_broadcast")
     builder.button(text="🗞 Разослать дайджест сейчас", callback_data="admin_weekly_digest_now")
     builder.button(text="🧪 Тестовый платёж 1₽", callback_data="admin_test_payment")

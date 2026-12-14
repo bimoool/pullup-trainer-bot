@@ -12,6 +12,9 @@ export type OnboardingStep = "not_registered" | "baseline" | "questionnaire" | "
 export interface HelloResponse {
   name: string;
   onboarding_step: OnboardingStep;
+  paid_course?: boolean;
+  purchase_required?: boolean;
+  activation_deadline_at?: string | null;
   readiness_status: string | null;
   days_since_last_workout: number | null;
   /** Волна 4 многокурсовой платформы (issue #167) — вкладка "Dashboard"
@@ -505,23 +508,23 @@ export async function fetchAnalytics(initDataRaw: string): Promise<AnalyticsData
   return apiGet<AnalyticsData>("/api/analytics", initDataRaw);
 }
 
-/** Раздел подписки/оплаты (issue #53, волна 1) — расширяет то, что уже
- * частично видно во вкладке "Профиль" (см. ProfileResponse выше), тем же
- * status_label с бэкенда (app.bot.formatting.format_subscription_status,
- * не отдельный текст на фронтенде). price_rub/days/pricing_text_html/
- * robokassa_available не зависят от пользователя — те же значения, что
- * паивелл бота (app/bot/texts.py::PRICING_TEXT), отдаются даже
- * неонбордившемуся. pricing_text_html — HTML, источник полностью
- * статический (не пользовательский ввод), безопасен для
- * dangerouslySetInnerHTML. */
+/** The server selects one tariff per account. New customers see Stars only. */
 export interface SubscriptionResponse {
+  paid_course?: boolean;
+  baseline_required?: boolean;
+  price_stars?: number | null;
+  activation_deadline_at?: string | null;
+  can_purchase?: boolean;
+  retained_access?: boolean;
+  returning_member?: boolean;
+  bot_url?: string | null;
   is_onboarded: boolean;
   status: string | null;
   status_label: string | null;
   expires_at: string | null;
   /** #300: сервер считает от subscription_expires_at — доступны ли курсовые тренировки. */
   has_access: boolean;
-  price_rub: number;
+  price_rub: number | null;
   days: number;
   pricing_text_html: string;
   robokassa_available: boolean;
@@ -533,6 +536,10 @@ export interface PaymentLinkResponse {
 
 export async function fetchSubscription(initDataRaw: string): Promise<SubscriptionResponse> {
   return apiGet<SubscriptionResponse>("/api/subscription", initDataRaw);
+}
+
+export async function createStarsInvoice(initDataRaw: string): Promise<PaymentLinkResponse> {
+  return apiPost("/api/subscription/stars", initDataRaw, {});
 }
 
 export async function paySubscription(initDataRaw: string): Promise<PaymentLinkResponse> {
