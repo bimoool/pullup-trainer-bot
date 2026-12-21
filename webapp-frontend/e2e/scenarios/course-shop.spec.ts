@@ -3,7 +3,8 @@ import { expect, test } from "@playwright/test";
 
 const html = readFileSync(new URL("../../../app/web/shop.html", import.meta.url), "utf8")
   .replaceAll("__PRICE__", "990")
-  .replaceAll("__BOT__", "course_test_bot");
+  .replaceAll("__BOT__", "course_test_bot")
+  .replace("<!-- documents -->", 'Продавец — Тестовый продавец. <a href="https://docs.example.org/course.pdf">Оферта, чек и возврат</a> · <a href="https://docs.example.org/privacy.pdf">Обработка данных</a>');
 const site = "https://shop.example.org";
 
 test("Возврат с кассы проверяет тот же заказ даже после перезагрузки", async ({ page }) => {

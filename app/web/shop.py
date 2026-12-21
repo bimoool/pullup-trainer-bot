@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import html
 import json
 import re
 from datetime import UTC, datetime
@@ -49,6 +50,8 @@ def _enabled(request: Request) -> None:
     _shop_host(request)
     if (
         not settings.paid_course_enabled
+        or not settings.course_documents_ready
+        or not settings.course_audience_configured
         or not all((
             settings.robokassa_merchant_login,
             settings.robokassa_password_1, settings.robokassa_password_2,
@@ -90,11 +93,21 @@ async def health() -> dict[str, str]:
 @app.get("/return", dependencies=[Depends(_shop_host)])
 @app.get("/", dependencies=[Depends(_enabled)])
 async def shop() -> HTMLResponse:
-    html = Path(__file__).with_name("shop.html").read_text(encoding="utf-8")
-    page = html.replace("__PRICE__", str(SUBSCRIPTION_PRICE_RUB)).replace(
+    template = Path(__file__).with_name("shop.html").read_text(encoding="utf-8")
+    page = template.replace("__PRICE__", str(SUBSCRIPTION_PRICE_RUB)).replace(
         "__BOT__", settings.bot_username.lstrip("@")
     )
-    return HTMLResponse(page, headers=_HEADERS)
+    if settings.course_documents_ready:
+        documents = (
+            f'Продавец — {html.escape(settings.course_seller)}. '
+            f'<a href="{settings.course_offer_url}" target="_blank" rel="noopener noreferrer">'
+            'Оферта, чек и возврат</a> · '
+            f'<a href="{settings.course_privacy_url}" target="_blank" rel="noopener noreferrer">'
+            'Обработка данных</a>'
+        )
+    else:
+        documents = ""
+    return HTMLResponse(page.replace("<!-- documents -->", documents), headers=_HEADERS)
 
 
 async def _login(request: Request, field: str) -> tuple[int, datetime, datetime, object]:
@@ -142,6 +155,8 @@ async def payment_status(request: Request, session=Depends(get_session, scope="f
 @app.post("/checkout", dependencies=[Depends(_enabled)])
 async def order(request: Request, session=Depends(get_session, scope="function")) -> JSONResponse:
     uid, authenticated_at, now, action = await _login(request, "action")
+    if not settings.course_sales_allowed(uid):
+        raise HTTPException(403, "Sales are limited to the pilot group")
     client = RobokassaClient(
         merchant_login=settings.robokassa_merchant_login,
         password_1=settings.robokassa_password_1,

@@ -36,6 +36,16 @@ TABLES = (
 )
 
 
+@pytest.fixture
+def published_course_terms(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "course_seller", "Тестовый продавец")
+    monkeypatch.setattr(settings, "course_offer_url", "https://docs.example.org/course.pdf")
+    monkeypatch.setattr(settings, "course_privacy_url", "https://docs.example.org/privacy.pdf")
+    monkeypatch.setattr(settings, "course_pilot_ids", "all")
+
+
 def _discover_test_dsn() -> str:
     """Реальный Postgres из docker-compose, не мок. Поднимает db-сервис (если
     ещё не поднят), ждёт healthy, создаёт при необходимости базу pullup_test

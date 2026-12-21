@@ -519,6 +519,9 @@ export interface SubscriptionResponse {
   retained_access?: boolean;
   returning_member?: boolean;
   payment_pending?: boolean;
+  course_seller?: string | null;
+  course_offer_url?: string | null;
+  course_privacy_url?: string | null;
   bot_url?: string | null;
   is_onboarded: boolean;
   status: string | null;

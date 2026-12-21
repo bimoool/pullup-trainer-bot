@@ -1,5 +1,6 @@
 import logging
 from datetime import UTC, datetime
+from html import escape
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
@@ -40,7 +41,7 @@ async def create_course_invoice(bot: Bot, user: User, session: AsyncSession) -> 
     """One-off Stars invoice. Persist its owner and price before sharing the link."""
     now = datetime.now(UTC)
     if (
-        not settings.paid_course_enabled
+        not settings.course_sales_allowed(user.telegram_id)
         or not user.paid_course
         or not StarsService.can_purchase(user, now=now)
     ):
@@ -70,7 +71,7 @@ async def course_methods(callback: CallbackQuery, session: AsyncSession) -> None
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
     if (
         user is None or callback.message.chat.id != user.telegram_id
-        or not settings.paid_course_enabled or not user.paid_course
+        or not settings.course_sales_allowed(user.telegram_id) or not user.paid_course
         or not StarsService.can_purchase(user, now=datetime.now(UTC))
     ):
         await callback.answer("Проверь свой доступ через /start.", show_alert=True)
@@ -80,7 +81,10 @@ async def course_methods(callback: CallbackQuery, session: AsyncSession) -> None
         return
     button = InlineKeyboardButton(text=f"Оплатить {COURSE_PRICE_XTR} ⭐", callback_data="pay_course")
     await callback.message.answer(
-        f"В Telegram можно оплатить 30 дней за {COURSE_PRICE_XTR} Stars. Без автопродления.",
+        f"В Telegram можно оплатить 30 дней за {COURSE_PRICE_XTR} Stars. Без автопродления.\n"
+        f"Продавец — {escape(settings.course_seller)}.\n"
+        f'<a href="{settings.course_offer_url}">Оферта и возврат</a> · '
+        f'<a href="{settings.course_privacy_url}">Обработка данных</a>',
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
     )
     await callback.answer()
@@ -96,7 +100,7 @@ async def handle_pay_stars(callback: CallbackQuery, session: AsyncSession) -> No
         await callback.answer("Доступ уже есть. Проверь его через /start.", show_alert=True)
         return
     if user.paid_course:
-        if not settings.paid_course_enabled:
+        if not settings.course_sales_allowed(user.telegram_id):
             await callback.answer("Оплата курса временно недоступна.", show_alert=True)
             return
         if await payment_pending(session, user.id, now=datetime.now(UTC)):
@@ -133,7 +137,7 @@ async def handle_pre_checkout(pre_checkout_query: PreCheckoutQuery, session: Asy
         payload=pre_checkout_query.invoice_payload,
         currency=pre_checkout_query.currency,
         amount=pre_checkout_query.total_amount,
-        course_enabled=settings.paid_course_enabled,
+        course_enabled=settings.course_sales_allowed(pre_checkout_query.from_user.id),
         now=datetime.now(UTC),
     )
     if approved:

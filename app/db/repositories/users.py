@@ -25,7 +25,7 @@ class UserRepository:
         self._session = session
 
     async def create(self, *, telegram_id: int, username: str | None = None) -> User:
-        user = User(telegram_id=telegram_id, username=username, paid_course=settings.paid_course_enabled)
+        user = User(telegram_id=telegram_id, username=username, paid_course=settings.course_registration_enabled(telegram_id))
         self._session.add(user)
         await self._session.flush()
         return user
@@ -37,7 +37,7 @@ class UserRepository:
             return user
         await self._session.execute(
             insert(User)
-            .values(telegram_id=telegram_id, paid_course=settings.paid_course_enabled)
+            .values(telegram_id=telegram_id, paid_course=settings.course_registration_enabled(telegram_id))
             .on_conflict_do_nothing(index_elements=[User.telegram_id])
         )
         return (await self._session.scalars(select(User).where(User.telegram_id == telegram_id))).one()

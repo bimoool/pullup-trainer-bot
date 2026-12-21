@@ -19,6 +19,8 @@ from app.domain.constants import COURSE_PRICE_XTR
 from app.workers.sales import register, send_sales_messages
 from tests.test_bot.conftest import make_callback_update
 
+pytestmark = pytest.mark.usefixtures("published_course_terms")
+
 START = datetime(2026, 12, 31, 10, tzinfo=UTC)
 
 

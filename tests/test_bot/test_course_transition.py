@@ -18,6 +18,8 @@ from tests.test_services.test_course_loyalty import _workout
 from tests.test_web._v2_client import v2_post
 from tests.test_web.test_subscription import _get_subscription
 
+pytestmark = pytest.mark.usefixtures("published_course_terms")
+
 DAY = timedelta(days=1)
 CUT = datetime(2026, 1, 5, 11, tzinfo=UTC)
 

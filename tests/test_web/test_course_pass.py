@@ -21,6 +21,8 @@ from tests.test_web.test_free_program_access import (
     _free_program,
 )
 
+pytestmark = pytest.mark.usefixtures("published_course_terms")
+
 NOW = datetime(2026, 12, 31, 22, tzinfo=UTC)
 DAY = timedelta(days=1)
 

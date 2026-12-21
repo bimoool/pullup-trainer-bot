@@ -37,6 +37,9 @@ async def transition_legacy_accounts(
     if apply and not settings.paid_course_enabled:
         raise ValueError("Enable the paid course before converting existing accounts")
 
+    if apply and (settings.course_pilot_ids != "all" or not settings.course_documents_ready):
+        raise ValueError("Full rollout and published terms are required for the legacy transition")
+
     users = UserRepository(session)
     eligible = await users.legacy_course_accounts(cutoff=cutoff, lock=apply)
     active = set(await active_legacy_user_ids(session, now=cutoff))

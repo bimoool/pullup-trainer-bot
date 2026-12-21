@@ -15,6 +15,8 @@ async function openOffer(page: Page, { native = false, late = false } = {}) {
   } }));
   await page.route("**/api/subscription", (route) => route.fulfill({ json: {
     is_onboarded: false, paid_course: true, can_purchase: !granted, baseline_required: true,
+    course_seller: "Тестовый продавец", course_offer_url: "https://docs.example.org/course.pdf",
+    course_privacy_url: "https://docs.example.org/privacy.pdf",
     price_stars: 500, days: 30, has_access: false, expires_at: granted ? "2030-08-13" : null,
     activation_deadline_at: granted ? deadline : null, status: granted ? "active" : null,
   } }));
@@ -32,6 +34,8 @@ async function openOffer(page: Page, { native = false, late = false } = {}) {
   await expect(buy).toBeVisible();
   await expect(page.getByText(/Продление вручную/)).toBeVisible();
   await expect(page.getByText(/Открыть текст оферты/)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Оферта и возврат" })).toHaveAttribute("href", "https://docs.example.org/course.pdf");
+  await expect(page.getByRole("link", { name: "Обработка данных" })).toHaveAttribute("href", "https://docs.example.org/privacy.pdf");
   await expect(page.getByLabel("Сколько подтягиваний вышло?")).toHaveCount(0);
   const closeInvoice = await openInvoice(page, buy, native);
   return { buy, grant: () => { granted = true; }, invoices: () => invoices, closeInvoice };

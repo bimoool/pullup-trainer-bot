@@ -21,6 +21,8 @@ from app.services.stars import StarsService
 from tests.test_bot.conftest import make_callback_update
 from tests.test_bot.test_feedback import _message_update
 
+pytestmark = pytest.mark.usefixtures("published_course_terms")
+
 ADMIN = 801920
 REASON = "Пока учусь, на подписку не хватает. <я>"
 

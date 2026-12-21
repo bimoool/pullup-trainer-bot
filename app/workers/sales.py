@@ -24,6 +24,8 @@ async def _deliver(session: AsyncSession, bot: Bot, user_id: int, now: datetime)
     users = UserRepository(session)
     sales = SalesRepository(session)
     user = await users.get_by_id_for_update(user_id)
+    if not settings.course_sales_allowed(user.telegram_id):
+        return
     notice = scheduled_notice(user, now)
     stars_since = now - CHECKOUT_RESERVATION
     if not notice or await sales.blocked(user, now, stars_since=stars_since):

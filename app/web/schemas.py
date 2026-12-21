@@ -603,6 +603,9 @@ class SubscriptionResponse(BaseModel):
     retained_access: bool = False
     returning_member: bool = False
     payment_pending: bool = False
+    course_seller: str | None = None
+    course_offer_url: str | None = None
+    course_privacy_url: str | None = None
     baseline_required: bool = False
     price_stars: int | None = None
     bot_url: str | None = None

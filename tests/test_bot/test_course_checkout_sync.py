@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import pytest
 from aiogram.methods import AnswerPreCheckoutQuery, SendMessage
 from httpx import ASGITransport, AsyncClient
 
@@ -15,6 +16,8 @@ from tests.test_bot.conftest import make_callback_update
 from tests.test_bot.test_stars_checkout import payment_update
 from tests.test_web.test_hello import _override_dependencies
 from tests.test_web.test_onboarding import _questionnaire_payload
+
+pytestmark = pytest.mark.usefixtures("published_course_terms")
 
 
 async def test_miniapp_order_bot_receipt_and_first_measurement(session, dispatcher, bot, monkeypatch):

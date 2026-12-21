@@ -88,7 +88,7 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
         )
         return
     opt_out = keyboard([], enabled=True) if user.sales_consent_at else None
-    if not settings.paid_course_enabled or not user.paid_course:
+    if not settings.course_sales_allowed(user.telegram_id) or not user.paid_course:
         await message.answer("Текущие условия доступа можно посмотреть в профиле.", reply_markup=opt_out)
         return
     now = datetime.now(UTC)
@@ -181,7 +181,7 @@ async def change_consent(callback: CallbackQuery, session: AsyncSession) -> None
         return
     locked = await users.get_by_id_for_update(user.id)
     available = (
-        settings.paid_course_enabled and locked.paid_course and locked.course_cohort != "retained"
+        settings.course_sales_allowed(locked.telegram_id) and locked.paid_course and locked.course_cohort != "retained"
     )
     now = datetime.now(UTC)
     if not enable or available:

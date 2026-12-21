@@ -33,7 +33,6 @@ from app.db.repositories.body_metrics import BodyMetricRepository, LastBodyMetri
 from app.db.repositories.elective_workouts import ElectiveWorkoutRepository
 from app.db.repositories.equipment_items import EquipmentItemRepository
 from app.db.repositories.leaderboard import LeaderboardRepository
-from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.db.repositories.training_sessions import TrainingSessionRepository
 from app.db.repositories.users import UserRepository
 from app.db.repositories.workout_drafts import WorkoutDraftRepository
@@ -93,6 +92,7 @@ from app.services.onboarding import OnboardingService
 from app.services.plan_spacing import MainSpacingService, gap_readiness
 from app.services.program_access import ProgramAccessService, SubscriptionRequiredError
 from app.services.robokassa import RobokassaClient, RobokassaService
+from app.services.sales import payment_pending
 from app.services.stars import StarsService
 from app.services.subscription import SubscriptionService
 from app.services.training_analytics import resolve_timezone
@@ -171,8 +171,8 @@ from app.web.schemas import (
 router = APIRouter(prefix="/api")
 
 
-def _course_fields(user: User | None) -> dict:
-    paid_course = user.paid_course if user else settings.paid_course_enabled
+def _course_fields(user: User | None, telegram_id: int) -> dict:
+    paid_course = user.paid_course if user else settings.course_registration_enabled(telegram_id)
     if not paid_course:
         return {}
     deadline = user.activation_deadline_at if user else None
@@ -218,7 +218,7 @@ async def hello(
     is_admin = settings.is_admin(telegram_id)
 
     user = await UserRepository(session).get_by_telegram_id(telegram_id)
-    course = _course_fields(user)
+    course = _course_fields(user, init_data.user.id)
     if course:
         now = datetime.now(UTC)
         course["course_access"] = (
@@ -1395,7 +1395,7 @@ async def get_subscription(
                 else None
             )
 
-    course = _course_fields(user)
+    course = _course_fields(user, init_data.user.id)
     if user and user.course_cohort == "retained":
         return SubscriptionResponse(
             paid_course=True, retained_access=True, can_purchase=False,
@@ -1404,12 +1404,19 @@ async def get_subscription(
             price_stars=None, days=0, pricing_text_html=status_label, robokassa_available=False,
         )
     if course:
-        if user and await PendingPaymentRepository(session).open_robokassa_order(user.id):
+        if user and await payment_pending(session, user.id, now=datetime.now(UTC)):
             course.update(payment_pending=True, can_purchase=False, price_stars=None)
         else:
-            course["can_purchase"] = settings.paid_course_enabled and (
+            course["can_purchase"] = settings.course_sales_allowed(init_data.user.id) and (
                 user is None or StarsService.can_purchase(user, now=datetime.now(UTC))
             )
+        if course["can_purchase"]:
+            course.update(
+                course_seller=settings.course_seller,
+                course_offer_url=settings.course_offer_url, course_privacy_url=settings.course_privacy_url,
+            )
+        else:
+            course["price_stars"] = None
         if user and user.return_offer_at:
             course["returning_member"] = True
         course["baseline_required"] = user is None or (
@@ -1441,12 +1448,12 @@ async def pay_course(
     session: AsyncSession = Depends(get_session, scope="function"),
 ) -> PaymentLinkResponse:
     """Issue a one-off invoice before the first measurement. Only the bot credits a verified receipt."""
-    if not settings.paid_course_enabled:
+    if not settings.course_sales_allowed(init_data.user.id):
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Course sales unavailable")
     user = await UserRepository(session).get_or_register(init_data.user.id)
     if (
         not user.paid_course or not StarsService.can_purchase(user, now=datetime.now(UTC))
-        or await PendingPaymentRepository(session).open_robokassa_order(user.id)
+        or await payment_pending(session, user.id, now=datetime.now(UTC))
     ):
         raise HTTPException(status.HTTP_409_CONFLICT, "Check current subscription")
     try:

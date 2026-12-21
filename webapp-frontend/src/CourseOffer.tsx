@@ -167,6 +167,14 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
                     Условия оплаты
                   </button>
                 )}
+                {methodsOpen && subscription.course_offer_url && subscription.course_privacy_url && (
+                  <p className="hint">
+                    Продавец — {subscription.course_seller}.{" "}
+                    <a href={subscription.course_offer_url} target="_blank" rel="noopener noreferrer">Оферта и возврат</a>
+                    {" · "}
+                    <a href={subscription.course_privacy_url} target="_blank" rel="noopener noreferrer">Обработка данных</a>
+                  </p>
+                )}
                 {methodsOpen && phase !== "pending" && (
                   <button type="button" className="vs-primary" disabled={busy} onClick={() => void pay()}>
                     {firstPurchase || returning ? "Купить" : "Продлить"} за {subscription.price_stars} ⭐

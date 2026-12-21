@@ -12,6 +12,7 @@ strong{font-size:36px}small{color:#c4d2c9;display:block;font-size:15px}
 button{color:#0a1a0d;background:#bbfc67;border:none;border-radius:14px;font:inherit;font-weight:700;width:100%;padding:16px;cursor:pointer}
 a{color:#bbfc67}#open{display:block;text-align:center;padding:12px;background:#bbfc67;color:#101915;border-radius:14px;font-weight:700;text-decoration:none}
 .returning #return,[hidden],#open[hidden]{display:none}#check{background:transparent;color:#bbfc67;border:1px solid #718479;margin:12px 0}
+#docs{overflow-wrap:anywhere;font-size:14px;margin-bottom:12px}#docs:empty{display:none}
 button:disabled{opacity:.6}p{margin:16px 0}#status{white-space:pre-line}
 @media(max-width:520px){
   main{margin:0 auto;padding:18px 16px}h1{margin:16px 0}
@@ -32,6 +33,7 @@ button:disabled{opacity:.6}p{margin:16px 0}#status{white-space:pre-line}
 <p id="general">При первой покупке без замера у тебя до 14 дней на старт. При продлении оплаченные дни сохранятся.</p>
 </div>
 <p id="status" role="status">Войди с тем же аккаунтом Telegram, чтобы проверить доступ и условия до оплаты. Вход бесплатный.</p>
+<small id="docs"><!-- documents --></small>
 <button hidden id="pay" type="button">Оплатить __PRICE__ ₽</button>
 <button hidden id="check" type="button">Проверить оплату</button>
 <a id="open" hidden href="https://t.me/__BOT__?start=course">Открыть тренировки</a>
@@ -98,6 +100,11 @@ async function checkout() {
       body:JSON.stringify({login:loginData, action})
     });
     if (response.status === 401) return requestLogin();
+    if (response.status === 403) {
+      statusLine.textContent = "Покупка пока доступна ограниченной группе. Существующий доступ сохраняется.";
+      pay.hidden = true;
+      return;
+    }
     if (!response.ok) throw new Error();
     const offer = await response.json();
     if(offer.url) {

@@ -28,7 +28,7 @@ class GrantService:
 
     @staticmethod
     def eligible(user: User, *, now: datetime) -> bool:
-        return settings.paid_course_enabled and grant_available(user, now)
+        return settings.course_registration_enabled(user.telegram_id) and grant_available(user, now)
 
     async def submit(self, user_id: int, reason: str, *, now: datetime) -> CourseGrant | None:
         user = await self._users.get_by_id_for_update(user_id)

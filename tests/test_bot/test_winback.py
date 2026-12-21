@@ -15,6 +15,8 @@ from app.services.sales import Action, grant_available, scheduled_notice
 from app.workers.sales import send_sales_messages
 from tests.test_bot.conftest import make_callback_update
 
+pytestmark = pytest.mark.usefixtures("published_course_terms")
+
 START = datetime(2026, 12, 31, 10, tzinfo=UTC)
 DAY = timedelta(days=1)
 

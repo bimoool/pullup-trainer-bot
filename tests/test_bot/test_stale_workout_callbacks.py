@@ -13,6 +13,8 @@ from app.services.course_pass import CoursePassService
 from tests.test_bot.conftest import make_callback_update
 from tests.test_bot.test_end_cycle import _make_active_set
 
+pytestmark = pytest.mark.usefixtures("published_course_terms")
+
 
 @pytest.mark.parametrize(
     "button",

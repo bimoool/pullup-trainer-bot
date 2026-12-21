@@ -22,6 +22,8 @@ from app.services.stars import StarsService
 from app.services.subscription import SubscriptionService
 from tests.test_bot.conftest import make_callback_update
 
+pytestmark = pytest.mark.usefixtures("published_course_terms")
+
 
 def payment_update(
     user, payload, *, amount=COURSE_PRICE_XTR, currency="XTR", charge=None, recurring=False
@@ -71,6 +73,9 @@ async def test_only_explicit_stars_choice_creates_invoice(dispatcher, bot, sessi
     message = next(method for method in bot.session.sent_methods if isinstance(method, SendMessage))
     button = message.reply_markup.inline_keyboard[0][0]
     assert button.callback_data == "pay_course" and "500 ⭐" in button.text
+    assert settings.course_seller in message.text
+    assert settings.course_offer_url in message.text
+    assert settings.course_privacy_url in message.text
 
 
 @pytest.mark.parametrize("button", ["pay_course", "pay_stars"])
@@ -302,3 +307,35 @@ async def test_old_buttons_pause_during_approved_stars_checkout(
         bot, payment_update(user, payload, charge="delivered"), session=session
     )
     assert "course_measure" in callbacks(await offers(bot, dispatcher, session, user))
+
+
+async def test_miniapp_pauses_for_approved_stars_until_payment(
+    dispatcher, bot, session, user, invoice
+):
+    from tests.test_web.test_subscription import _get_subscription
+
+    user.paid_course = True
+    payload = await StarsService(session).issue(user)
+    await dispatcher.feed_update(bot, payment_update(user, payload), session=session)
+    assert bot.session.sent_methods[-1].ok
+    status = await _get_subscription(session, user.telegram_id)
+    assert status["payment_pending"] and not status["can_purchase"]
+    await dispatcher.feed_update(bot, payment_update(user, payload, charge="delivered"), session=session)
+    status = await _get_subscription(session, user.telegram_id)
+    assert not status.get("payment_pending")
+
+
+async def test_course_pilot_pauses_outside_accounts_without_losing_receipts(
+    dispatcher, bot, session, user, invoice, monkeypatch
+):
+    from tests.test_web.test_subscription import _get_subscription
+
+    user.paid_course = True
+    payload = await StarsService(session).issue(user)
+    await session.commit()
+    monkeypatch.setattr(settings, "course_pilot_ids", "71554")
+    assert not (await _get_subscription(session, user.telegram_id)).get("can_purchase")
+    await dispatcher.feed_update(bot, payment_update(user, payload), session=session)
+    assert not bot.session.sent_methods[-1].ok
+    await dispatcher.feed_update(bot, payment_update(user, payload, charge="late"), session=session)
+    assert user.activation_deadline_at is not None

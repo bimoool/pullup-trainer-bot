@@ -21,6 +21,8 @@ from app.web.db import get_session
 from app.web.shop import app
 from tests.test_services.test_robokassa_service import FakeRobokassaClient
 
+pytestmark = pytest.mark.usefixtures("published_course_terms")
+
 ORIGIN = "https://shop.example.org"
 DAY = timedelta(days=1)
 
@@ -231,3 +233,60 @@ async def test_resume_does_not_inflate_ruble_invoices(shop, session):
     assert invoices[0].payload == paid[0].payload == {
         "provider": "robokassa", "amount_rub": 990, "order_id": order.id,
     }
+
+
+async def test_sales_require_public_terms_but_service_of_existing_orders_stays_available(shop, monkeypatch):
+    monkeypatch.setattr(settings, "course_offer_url", "")
+    assert (await shop.get("/return")).status_code == 200
+    assert (await shop.get("/")).status_code == 404
+    assert (await shop.post("/checkout", json={"login": login(), "action": "first"})).status_code == 404
+
+
+async def test_shop_pilot_rejects_nonmembers_before_registration(shop, session, monkeypatch):
+    monkeypatch.setattr(settings, "course_pilot_ids", "71554")
+    assert (await shop.post("/checkout", json={"login": login(), "action": "first"})).status_code == 403
+    assert not await PendingPaymentRepository(session).list_pending()
+    assert await UserRepository(session).get_by_telegram_id(71555) is None
+    assert (await shop.post("/checkout", json={"login": login(71554)})).json()["action"] == "first"
+
+
+async def test_storefront_discloses_seller_and_terms_before_login(shop, monkeypatch):
+    monkeypatch.setattr(settings, "course_seller", "Тест & Спорт")
+    page = await shop.get("/")
+    assert "Тест &amp; Спорт" in page.text
+    assert "https://docs.example.org/course.pdf" in page.text
+    assert "https://docs.example.org/privacy.pdf" in page.text
+    assert "оферт" in page.text.lower()
+    assert "чек" in page.text.lower() and "возврат" in page.text.lower()
+    assert "oferta.pdf" not in page.text
+
+
+async def test_pilot_limits_bot_and_miniapp_before_registration(shop, session, monkeypatch):
+    from tests.test_web._v2_client import v2_get
+    from tests.test_web.test_subscription import _get_subscription
+
+    monkeypatch.setattr(settings, "course_pilot_ids", "71554")
+    users = UserRepository(session)
+    for uid, enabled in ((71555, False), (71554, True)):
+        hello = (await v2_get(session, uid, "/api/hello")).json()
+        assert bool(hello.get("paid_course")) == enabled
+        sub = await _get_subscription(session, uid)
+        assert bool(sub.get("paid_course")) == enabled
+        assert (await users.get_or_register(uid)).paid_course == enabled
+
+
+@pytest.mark.parametrize("audience", ["", " ", "all,", "12,,13", "0", "123,broken"])
+async def test_invalid_course_audience_fails_closed(shop, monkeypatch, audience):
+    monkeypatch.setattr(settings, "course_pilot_ids", audience)
+    assert (await shop.get("/health")).status_code == 404
+    assert (await shop.post("/checkout", json={"login": login()})).status_code == 404
+
+
+async def test_course_pilot_does_not_convert_legacy_accounts(shop, session, monkeypatch):
+    from app.services.course_transition import transition_legacy_accounts
+
+    monkeypatch.setattr(settings, "course_pilot_ids", "71554")
+    cutoff = datetime.now(UTC)
+    preview = await transition_legacy_accounts(session, cutoff=cutoff)
+    with pytest.raises(ValueError, match="Full rollout"):
+        await transition_legacy_accounts(session, cutoff=cutoff, expected_fingerprint=preview.fingerprint)
