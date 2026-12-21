@@ -1160,6 +1160,7 @@ async def _create_inclusion(session: AsyncSession, user_id: int, body: ProgramIn
     """issue #305: версия программы и входы V5.6 — из запроса (по умолчанию текущая версия V5.6)."""
     return await ProgramInclusionService(session).create_inclusion(
         user_id=user_id,
+        reuse_active=body.if_absent,
         request=ProgramInclusionRequest(
             program_id=body.program_id, initial_target_a=body.initial_target_a,
             initial_target_b=body.initial_target_b, initial_volume_a=body.initial_volume_a,
@@ -1177,6 +1178,10 @@ async def create_program_inclusion(
     session: AsyncSession = Depends(get_session, scope="function"),
 ) -> ProgramInclusionResponse:
     user = await _require_user(session, init_data)
+    if body.if_absent:
+        # A first-time buyer may not have a plan row to lock yet. Serialize these
+        # requests by account before rechecking access, plan creation and enrolment.
+        user = await UserRepository(session).get_by_id_for_update(user.id)
     # Решение 2026-10-17: «другие программы» — Premium, в том числе добавление в план; бесплатная «Подтягивания» —
     # всегда. Проверка до создания инклюзии (при отказе план не меняется). Неизвестная программа — 404 ниже.
     if await ProgramRepository(session).get_by_id(body.program_id) is not None and not await ProgramAccessService(

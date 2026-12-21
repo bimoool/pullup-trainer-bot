@@ -104,7 +104,10 @@ class ProgramInclusionService:
         self._programs = ProgramRepository(session)
         self._plans = TrainingPlanRepository(session)
 
-    async def create_inclusion(self, *, user_id: int, request: ProgramInclusionRequest) -> ProgramInclusion | None:
+    async def create_inclusion(
+        self, *, user_id: int, request: ProgramInclusionRequest, reuse_active: bool = False,
+    ) -> ProgramInclusion | None:
+        """For reuse_active the caller holds the user lock through plan materialisation."""
         program = await self._programs.get_by_id(request.program_id)
         if program is None:
             return None
@@ -122,7 +125,7 @@ class ProgramInclusionService:
 
         plan = await self._plans.get_or_create_for_user(user_id)
         if not request.restart:
-            resumed = await self._resume_previous(plan.id, program.id)
+            resumed = await self._resume_previous(plan.id, program.id, reuse_active=reuse_active)
             if resumed is not None:
                 return resumed
         snapshot = _freeze_slots(
@@ -174,12 +177,19 @@ class ProgramInclusionService:
         # ProgramItem → PlanItem (count_per_week) больше не пишутся.
         return inclusion
 
-    async def _resume_previous(self, training_plan_id: int, program_id: int) -> ProgramInclusion | None:
+    async def _resume_previous(
+        self, training_plan_id: int, program_id: int, *, reuse_active: bool,
+    ) -> ProgramInclusion | None:
         """Снятый (is_active = false) курс той же программы возобновляется, если активного нет:
         progression_state, sequence_cursor, started_at и история сохраняются (исправление DV-05)."""
         inclusions = [i for i in await self._plans.list_inclusions(training_plan_id) if i.program_id == program_id]
-        if any(inclusion.is_active for inclusion in inclusions) or not inclusions:
+        if not inclusions:
             return None
+        active = next((inclusion for inclusion in inclusions if inclusion.is_active), None)
+        if active is not None:
+            # Same oldest active match as the program schedule. Ordinary add/restart
+            # still permits separate inclusions, and no existing rows are merged.
+            return active if reuse_active else None
         previous = inclusions[-1]
         previous.is_active = True
         # issue #305: возобновление не возвращает на замер и не снимает ожидание замера само —
