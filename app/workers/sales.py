@@ -15,6 +15,7 @@ from app.db.repositories.events import EventRepository
 from app.db.repositories.sales import SalesRepository
 from app.db.repositories.users import UserRepository
 from app.services.sales import scheduled_notice
+from app.services.stars import CHECKOUT_RESERVATION
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,8 @@ async def _deliver(session: AsyncSession, bot: Bot, user_id: int, now: datetime)
     sales = SalesRepository(session)
     user = await users.get_by_id_for_update(user_id)
     notice = scheduled_notice(user, now)
-    if not notice or await sales.blocked(user, now):
+    stars_since = now - CHECKOUT_RESERVATION
+    if not notice or await sales.blocked(user, now, stars_since=stars_since):
         return
     if not await sales.reserve(user, key=notice.key, stage=notice.stage, now=now):
         return
@@ -32,7 +34,7 @@ async def _deliver(session: AsyncSession, bot: Bot, user_id: int, now: datetime)
     # delivery must not cause another send after restart.
     await session.commit()
     user = await users.get_by_id_for_update(user_id)
-    if scheduled_notice(user, now) != notice or await sales.blocked(user, now):
+    if scheduled_notice(user, now) != notice or await sales.blocked(user, now, stars_since=stars_since):
         return
     try:
         # Keep the user lock through handoff, serializing with payment and opt-out.

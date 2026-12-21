@@ -280,3 +280,25 @@ async def test_two_parallel_course_checkouts_only_approve_one(session, user):
 
     results = await asyncio.wait_for(asyncio.gather(*(checkout(p) for p in payloads)), timeout=10)
     assert sorted(results) == [False, True]
+
+
+@pytest.mark.parametrize("button", ["course_methods", "pay_course", "pay_stars"])
+async def test_old_buttons_pause_during_approved_stars_checkout(
+    dispatcher, bot, session, user, invoice, button
+):
+    from tests.test_bot.test_winback import callbacks, offers
+
+    user.paid_course = True
+    payload = await StarsService(session).issue(user)
+    await dispatcher.feed_update(bot, payment_update(user, payload), session=session)
+    assert bot.session.sent_methods[-1].ok
+    update = make_callback_update(telegram_id=user.telegram_id, data=button)
+    await dispatcher.feed_update(bot, update, session=session)
+    invoice.assert_not_awaited()
+    assert not any(isinstance(method, SendMessage) for method in bot.session.sent_methods)
+    note = await offers(bot, dispatcher, session, user)
+    assert "повторно" in note.text and "course_methods" not in callbacks(note)
+    await dispatcher.feed_update(
+        bot, payment_update(user, payload, charge="delivered"), session=session
+    )
+    assert "course_measure" in callbacks(await offers(bot, dispatcher, session, user))

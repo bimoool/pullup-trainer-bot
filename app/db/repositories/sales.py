@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.db.models import Event, PendingPayment, PendingPaymentStatus, User
 from app.db.models_grant import CourseGrant, GrantStatus
@@ -28,17 +29,39 @@ class SalesRepository:
         )
         return list(ids)
 
-    async def blocked(self, user: User, now: datetime) -> bool:
+    @staticmethod
+    def _pending_order(user_id: int, *, stars_since: datetime):
+        # A previously issued Stars invoice may be opened days later. A receipt
+        # only resolves the matching approval, even with other orders under way.
+        receipt = aliased(Event)
+        settled = exists().where(
+            receipt.user_id == user_id,
+            receipt.event_type == "course_invoice_paid",
+            receipt.payload["invoice_id"].astext == Event.payload["invoice_id"].astext,
+        ).correlate(Event)
+        stars = exists().where(
+            Event.user_id == user_id,
+            Event.event_type == "course_checkout_approved",
+            Event.created_at >= stars_since,
+            ~settled,
+        )
+        pending = exists().where(
+            PendingPayment.user_id == user_id,
+            PendingPayment.status == PendingPaymentStatus.PENDING,
+        )
+        return or_(pending, stars)
+
+    async def payment_pending(self, user_id: int, *, stars_since: datetime) -> bool:
+        return bool(await self._session.scalar(select(self._pending_order(user_id, stars_since=stars_since))))
+
+    async def blocked(self, user: User, now: datetime, *, stars_since: datetime) -> bool:
         user_id = user.id
         recent_invoice = exists().where(
             Event.user_id == user_id,
             Event.event_type.in_(("course_invoice_issued", "course_rub_invoice_issued")),
             Event.created_at > now - timedelta(days=1),
         )
-        pending = exists().where(
-            PendingPayment.user_id == user_id,
-            PendingPayment.status == PendingPaymentStatus.PENDING,
-        )
+        pending = self._pending_order(user_id, stars_since=stars_since)
         blocked_statuses = [GrantStatus.PENDING]
         if user.return_offer_at is not None:
             # A win-back offer, including its grant, is a single sequence.

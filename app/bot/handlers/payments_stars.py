@@ -20,10 +20,10 @@ from app.bot.keyboards import cancel_keyboard, payment_link_keyboard
 from app.bot.states import FeedbackStates
 from app.config import settings
 from app.db.models import User
-from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.db.repositories.users import UserRepository
 from app.domain.constants import COURSE_PRICE_XTR, SUBSCRIPTION_DAYS
 from app.services.course_pass import CoursePassService
+from app.services.sales import payment_pending
 from app.services.stars import (
     STARS_PRICE,
     SUBSCRIPTION_PAYLOAD_PREFIX,
@@ -75,7 +75,7 @@ async def course_methods(callback: CallbackQuery, session: AsyncSession) -> None
     ):
         await callback.answer("Проверь свой доступ через /start.", show_alert=True)
         return
-    if await PendingPaymentRepository(session).open_robokassa_order(user.id):
+    if await payment_pending(session, user.id, now=datetime.now(UTC)):
         await callback.answer("Платёж ещё проверяется. Повторно платить не нужно.", show_alert=True)
         return
     button = InlineKeyboardButton(text=f"Оплатить {COURSE_PRICE_XTR} ⭐", callback_data="pay_course")
@@ -99,7 +99,7 @@ async def handle_pay_stars(callback: CallbackQuery, session: AsyncSession) -> No
         if not settings.paid_course_enabled:
             await callback.answer("Оплата курса временно недоступна.", show_alert=True)
             return
-        if await PendingPaymentRepository(session).open_robokassa_order(user.id):
+        if await payment_pending(session, user.id, now=datetime.now(UTC)):
             await callback.answer("Платёж ещё проверяется. Повторно платить не нужно.", show_alert=True)
             return
         try:

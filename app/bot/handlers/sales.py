@@ -10,11 +10,18 @@ from app.config import settings
 from app.db.models import SubscriptionStatus, User
 from app.db.models_grant import GrantStatus
 from app.db.repositories.baselines import BaselineRepository
+from app.db.repositories.events import EventRepository
 from app.db.repositories.grants import GrantRepository
-from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.db.repositories.sales import SalesRepository
 from app.db.repositories.users import UserRepository
-from app.services.sales import Action, grant_available, local_date, return_offer, return_start
+from app.services.sales import (
+    Action,
+    grant_available,
+    local_date,
+    payment_pending,
+    return_offer,
+    return_start,
+)
 from app.services.subscription import entitled
 
 router = Router()
@@ -51,7 +58,9 @@ def keyboard(actions: list[Action], *, enabled: bool) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def _show(message: Message, user: User, text: str, actions: list[Action]) -> None:
+async def _show(
+    message: Message, user: User, session: AsyncSession, text: str, actions: list[Action]
+) -> None:
     enabled = user.sales_consent_at is not None
     if not enabled:
         text += (
@@ -59,6 +68,15 @@ async def _show(message: Message, user: User, text: str, actions: list[Action]) 
             "До трёх сообщений в неделю. Отключить можно в /offers."
         )
     await message.answer(text, reply_markup=keyboard(actions, enabled=enabled))
+    if Action.BUY in actions:
+        # Telegram accepted the message. This does not prove that it was read.
+        if user.return_offer_at is not None:
+            segment = "unstarted" if user.course_cohort == "unstarted" else "returning"
+        else:
+            segment = "renewal" if user.subscription_expires_at is not None else "new"
+        await EventRepository(session).create(
+            user_id=user.id, event_type="course_bot_offer_sent", payload={"segment": segment}
+        )
 
 
 async def show_offers(message: Message, user: User, session: AsyncSession) -> None:
@@ -69,22 +87,23 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
             "Спасибо, что тренируешься с Турникмэном! Для тебя доступ бесплатный навсегда."
         )
         return
+    opt_out = keyboard([], enabled=True) if user.sales_consent_at else None
     if not settings.paid_course_enabled or not user.paid_course:
-        await message.answer("Текущие условия доступа можно посмотреть в профиле.")
+        await message.answer("Текущие условия доступа можно посмотреть в профиле.", reply_markup=opt_out)
         return
-    if await PendingPaymentRepository(session).open_robokassa_order(user.id):
+    now = datetime.now(UTC)
+    if await payment_pending(session, user.id, now=now):
         await message.answer(
             "Есть незавершённый заказ. Если деньги списаны, не плати повторно. "
             "Через 10 минут проверь доступ командой /start. Если доступ не появился, напиши /paysupport.",
-            reply_markup=keyboard([], enabled=True) if user.sales_consent_at else None,
+            reply_markup=opt_out,
         )
         return
-    now = datetime.now(UTC)
     expires = user.subscription_expires_at
     returning = user.return_offer_at is not None
     if entitled(user.subscription_status, expires, now=now):
         if expires is None:
-            await message.answer("Доступ уже открыт бессрочно.")
+            await message.answer("Доступ уже открыт бессрочно.", reply_markup=opt_out)
         elif user.pending_days and user.activation_deadline_at:
             deadline = user.activation_deadline_at
             if deadline > now:
@@ -94,23 +113,24 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
                 )
             else:
                 status = f"Срок уже идёт. Доступ до {local_date(user, expires)}."
-            await _show(message, user, status, [Action.MEASURE])
+            await _show(message, user, session, status, [Action.MEASURE])
         else:
             actions = (
                 []
                 if returning or user.subscription_status == SubscriptionStatus.TRIAL
                 else [Action.BUY]
             )
-            await _show(message, user, f"Доступ до {local_date(user, expires)}.", actions)
+            await _show(message, user, session, f"Доступ до {local_date(user, expires)}.", actions)
         return
     if returning and now < return_start(user):
-        await message.answer("Текущие условия доступа можно посмотреть в профиле.")
+        await message.answer("Текущие условия доступа можно посмотреть в профиле.", reply_markup=opt_out)
         return
     grant = await GrantRepository(session).for_user(user.id)
     if grant and grant.status == GrantStatus.PENDING:
         await _show(
             message,
             user,
+            session,
             "Заявка на грант на рассмотрении. Мы сообщим о решении. "
             "Если решишь купить доступ самостоятельно, заявка закроется после оплаты.",
             [Action.BUY],
@@ -119,6 +139,7 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
         await _show(
             message,
             user,
+            session,
             "Доступ закончился. Можно продлить ещё на 30 дней без автопродления.",
             [Action.BUY],
         )
@@ -134,7 +155,7 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
         if grant is None and grant_available(user, now):
             actions.append(Action.GRANT)
             text += "\n\nЕсли оплатить пока сложно, можно подать заявку на грант."
-        await _show(message, user, text, actions)
+        await _show(message, user, session, text, actions)
 
 
 @router.message(Command("offers"), F.chat.type == "private")
@@ -181,6 +202,8 @@ async def change_consent(callback: CallbackQuery, session: AsyncSession) -> None
             if button.callback_data in Action
         ]
         # A stale keyboard must not reintroduce a purchase or a second grant.
+        if await payment_pending(session, locked.id, now=now):
+            actions.clear()
         has_access = entitled(locked.subscription_status, locked.subscription_expires_at, now=now)
         if Action.GRANT in actions and (
             not grant_available(locked, now) or await GrantRepository(session).for_user(locked.id)

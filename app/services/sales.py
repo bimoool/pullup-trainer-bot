@@ -4,10 +4,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.bot.timezones import resolve_timezone
 from app.config import settings
 from app.db.models import SubscriptionStatus, User
+from app.db.repositories.sales import SalesRepository
 from app.domain.constants import SUBSCRIPTION_DAYS
+from app.services.stars import CHECKOUT_RESERVATION
 from app.services.subscription import entitled
 
 GRANT_DELAY = timedelta(days=6)
@@ -26,6 +30,10 @@ class Notice:
     text: str
     action: Action
     stage: int = 0
+
+
+async def payment_pending(session: AsyncSession, user_id: int, *, now: datetime) -> bool:
+    return await SalesRepository(session).payment_pending(user_id, stars_since=now - CHECKOUT_RESERVATION)
 
 
 def local_date(user: User, value: datetime) -> str:

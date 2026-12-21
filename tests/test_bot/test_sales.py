@@ -299,3 +299,133 @@ async def test_group_never_receives_private_grant_or_payment_details(
     await dispatcher.feed_update(bot, update, session=session)
     assert not messages(bot)
     create_invoice.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind", ["paused", "permanent", "awaiting_return"])
+async def test_offers_always_allows_opt_out(bot, dispatcher, session, lead, kind, monkeypatch):
+    from tests.test_bot.test_winback import offers
+
+    if kind == "paused":
+        monkeypatch.setattr(settings, "paid_course_enabled", False)
+    elif kind == "permanent":
+        lead.subscription_status = SubscriptionStatus.ACTIVE
+        lead.subscription_expires_at = None
+    else:
+        lead.return_offer_at = datetime.now(UTC) + timedelta(days=1)
+    note = await offers(bot, dispatcher, session, lead)
+    assert note.reply_markup and callbacks(note) == ["sales_off"]
+    await dispatcher.feed_update(
+        bot, make_callback_update(telegram_id=lead.telegram_id, data="sales_off"), session=session
+    )
+    assert lead.sales_consent_at is None
+
+
+async def test_stale_consent_does_not_restore_sale_or_grant_while_pending(
+    bot, dispatcher, session, lead
+):
+    from app.db.models import PendingPaymentProvider
+    from app.db.repositories.pending_payments import PendingPaymentRepository
+    from tests.test_bot.test_winback import stale_consent
+
+    lead.created_at = datetime.now(UTC) - timedelta(days=8)
+    lead.sales_consent_at = None
+    await PendingPaymentRepository(session).create(
+        user_id=lead.id, provider=PendingPaymentProvider.ROBOKASSA,
+        external_order_id="test", days=30, amount_rub=990,
+    )
+    await session.commit()
+    edit = await stale_consent(bot, dispatcher, session, lead)
+    assert callbacks(edit) == ["sales_off"]
+
+
+async def test_old_stars_invoice_does_not_send_new_pitch_during_checkout(bot, session, lead):
+    from app.services.stars import CHECKOUT_RESERVATION
+
+    events = EventRepository(session)
+    start = START + timedelta(days=3)
+    invoice = await events.create(user_id=lead.id, event_type="course_invoice_issued")
+    invoice.created_at = START
+    approval = await events.create(
+        user_id=lead.id, event_type="course_checkout_approved", payload={"invoice_id": invoice.id}
+    )
+    approval.created_at = start
+    await session.commit()
+    await send_sales_messages(bot, session=session, now=start + CHECKOUT_RESERVATION)
+    assert not messages(bot) and lead.sales_stage == 0
+    await send_sales_messages(
+        bot, session=session, now=start + CHECKOUT_RESERVATION + timedelta(seconds=1)
+    )
+    assert len(messages(bot)) == 1 and lead.sales_stage == 2
+
+
+@pytest.mark.parametrize("cohort", [None, "returning", "unstarted", "retained"])
+async def test_bot_offer_delivery_event_excludes_personal_data_and_free_members(
+    bot, dispatcher, session, lead, cohort
+):
+    from tests.test_bot.test_winback import offers
+
+    now = datetime.now(UTC)
+    lead.created_at = now - timedelta(days=4)
+    lead.course_cohort = cohort
+    if cohort in {"returning", "unstarted"}:
+        lead.return_offer_at = now - timedelta(days=2)
+    lead.sales_consent_at = None
+    await offers(bot, dispatcher, session, lead)
+    records = await EventRepository(session).list_for_user(lead.id)
+    deliveries = [event.payload for event in records if event.event_type == "course_bot_offer_sent"]
+    assert deliveries == ([] if cohort == "retained" else [{"segment": cohort or "new"}])
+    assert lead.sales_consent_at is None
+
+
+async def test_active_offer_is_recorded_separately_and_renewal_requires_consent(
+    bot, dispatcher, session, lead
+):
+    from tests.test_bot.test_winback import offers
+
+    now = datetime.now(UTC)
+    lead.subscription_status = SubscriptionStatus.ACTIVE
+    lead.subscription_expires_at = now + timedelta(days=1)
+    lead.sales_consent_at = None
+    await offers(bot, dispatcher, session, lead)
+    records = await EventRepository(session).list_for_user(lead.id)
+    assert [event.payload for event in records if event.event_type == "course_bot_offer_sent"] == [
+        {"segment": "renewal"}
+    ]
+    await send_sales_messages(bot, session=session, now=now.replace(hour=10))
+    assert len(messages(bot)) == 1
+
+
+async def test_failed_offer_delivery_has_no_impression(
+    bot, dispatcher, session, lead, monkeypatch
+):
+    from tests.test_bot.test_winback import offers
+
+    async def unavailable(bot, method, **kwargs):
+        raise TelegramNetworkError(method=method, message="test unavailable")
+
+    monkeypatch.setattr(bot.session, "make_request", unavailable)
+    with pytest.raises(TelegramNetworkError):
+        await offers(bot, dispatcher, session, lead)
+    events = await EventRepository(session).list_for_user(lead.id)
+    assert not any(event.event_type == "course_bot_offer_sent" for event in events)
+
+
+async def test_only_same_account_and_invoice_release_stars_sales_pause(session, lead):
+    from app.services.sales import payment_pending
+
+    other = await UserRepository(session).create(telegram_id=1012)
+    events = EventRepository(session)
+    await events.create(
+        user_id=lead.id, event_type="course_checkout_approved", payload={"invoice_id": 41}
+    )
+    for owner, receipt in [
+        (other, {"invoice_id": 41}),
+        (lead, {"invoice_id": 40}),
+        (lead, {"order_id": 41, "provider": "robokassa"}),
+    ]:
+        await events.create(user_id=owner.id, event_type="course_invoice_paid", payload=receipt)
+    assert await payment_pending(session, lead.id, now=datetime.now(UTC))
+    await events.create(
+        user_id=lead.id, event_type="course_invoice_paid", payload={"invoice_id": 41}
+    )
+    assert not await payment_pending(session, lead.id, now=datetime.now(UTC))
