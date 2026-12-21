@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
   issues: write
-  pull-requests: read
+  pull-requests: write # Publish status and reserve recovery in the originating PR.
 jobs:
   recovery:
     if: >-

@@ -1,8 +1,11 @@
 """Offline exact owner/workflow/claim binding, including independent recovery."""
 
 import copy
+import io
+import json
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -132,6 +135,112 @@ def event(api):
 
 
 class ClientTests(unittest.TestCase):
+    def test_verified_adoption_and_independent_status_use_one_execution_claim(self):
+        api = API()
+        receipt = {
+            "action": "adopt",
+            "candidate": SHA,
+            "state": "VERIFIED",
+            "active_sha": SHA,
+            "generation": 2,
+            "operation_id": "ops-10",
+        }
+        api.comments[11] = comment(11, f"/pullup server-controller-status {SHA} ops-10")
+        status_env = dict(env(True), GITHUB_EVENT_NAME="issue_comment", GITHUB_EVENT_PATH="event")
+        with (
+            patch.object(c, "github_api", api),
+            patch.object(c, "transport", return_value=receipt) as send,
+            patch("builtins.print"),
+        ):
+            with patch.dict(c.os.environ, dict(env(), GITHUB_EVENT_NAME="workflow_dispatch")):
+                c.main()
+            with (
+                patch.dict(c.os.environ, status_env),
+                patch("builtins.open", return_value=io.StringIO(json.dumps(event(api)))),
+            ):
+                c.main()
+        self.assertEqual([call.args[1] for call in send.call_args_list], ["adopt", "status"])
+        posts = [body["body"] for method, _, body in api.calls if method == "POST"]
+        self.assertEqual(len(posts), 3)
+        self.assertIn("pullup-controller-execution-v1:adopt:ops-10", posts[0])
+        for action, body in zip(("adopt", "status"), posts[1:], strict=True):
+            self.assertTrue(body.startswith(f"Controller `{action}` / `ops-10`"))
+            self.assertEqual(json.loads(body.split("```json\n")[1].split("\n```")[0]), receipt)
+
+    def test_changed_or_unattributed_claim_is_rejected(self):
+        for change in ({"body": "changed"}, {"user": OWNER}, {"id": 0}):
+            api = API()
+
+            def altered(method, path, body=None, api=api, change=change):
+                result = api(method, path, body)
+                return dict(result, **change) if method == "POST" else result
+
+            with self.subTest(change=change), self.assertRaises(c.Refused):
+                c.reserve_execution(altered, 400, "adopt", "ops-10", None, "600")
+
+    def test_denied_claim_and_receipt_writes_are_distinguishable_and_private(self):
+        for prefix, stage in (
+            ("<!-- pullup-controller-execution-v1:adopt:ops-10 -->", "CLAIM_WRITE"),
+            ("Controller `status`", "RECEIPT_WRITE"),
+        ):
+            error = urllib.error.HTTPError(
+                "https://private.invalid",
+                403,
+                "secret",
+                {},
+                io.BytesIO(b'{"message":"Resource not accessible by integration","data":"secret"}'),
+            )
+            with (
+                self.subTest(stage=stage),
+                patch.dict(c.os.environ, {"GH_TOKEN": "synthetic"}),
+                patch.object(c.urllib.request, "urlopen", side_effect=error) as send,
+                patch("builtins.print") as output,
+                self.assertRaises(urllib.error.HTTPError),
+            ):
+                c.github_api("POST", "issues/400/comments", {"body": prefix + " private"})
+            send.assert_called_once()
+            output.assert_called_once()
+            message = output.call_args.args[0]
+            self.assertNotIn("secret", message)
+            self.assertNotIn("private", message)
+            self.assertNotIn("ops-10", message)
+            report = json.loads(message)
+            self.assertEqual(report["stage"], stage)
+            self.assertEqual(report["http_status"], 403)
+            self.assertEqual(report["http_reason"], "INTEGRATION_ACCESS_DENIED")
+            self.assertEqual(report["next_step"], "RECONCILE_NO_REPLAY")
+
+    def test_denied_execution_claim_stops_before_transport(self):
+        api = API()
+        api.fail = "issues/400/comments"
+        with (
+            patch.dict(c.os.environ, dict(env(), GITHUB_EVENT_NAME="workflow_dispatch")),
+            patch.object(c, "github_api", api),
+            patch.object(c, "transport") as send,
+            self.assertRaises(TimeoutError),
+        ):
+            c.main()
+        send.assert_not_called()
+        self.assertEqual(len([call for call in api.calls if call[0] == "POST"]), 1)
+
+    def test_missing_receipt_acknowledgement_cannot_report_success_or_repeat_transport(self):
+        api = API()
+
+        def drop_receipt(method, path, body=None):
+            if method == "POST" and body["body"].startswith("Controller "):
+                return {}
+            return api(method, path, body)
+
+        with (
+            patch.dict(c.os.environ, dict(env(), GITHUB_EVENT_NAME="workflow_dispatch")),
+            patch.object(c, "github_api", drop_receipt),
+            patch.object(c, "transport", return_value={"state": "VERIFIED"}) as send,
+            patch("builtins.print"),
+            self.assertRaises(c.Refused),
+        ):
+            c.main()
+        send.assert_called_once()
+
     def test_release_cli_defaults_seven_but_controller_eight_is_explicit(self):
         release = {
             "ruff",
@@ -273,8 +382,6 @@ class ClientTests(unittest.TestCase):
             c.reserve_execution(api, 400, "recover", "ops-11", "ops-10", "701")
 
     def test_private_journal_fields_and_unattributed_receipts_never_export(self):
-        import json
-
         record = {"candidate": SHA, "operation_id": "ops-10", "state": "VERIFIED"}
         self.assertEqual(c.safe_receipt(json.dumps(record).encode(), SHA, "ops-10"), record)
         for extra in (

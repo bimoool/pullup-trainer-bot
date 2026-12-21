@@ -1,6 +1,7 @@
 """PR claim permissions, bounded 403 metadata, and conservative manual reservation denial."""
 
 import copy
+import http.client
 import io
 import json
 import sys
@@ -34,12 +35,17 @@ class PermissionTests(unittest.TestCase):
             "production-rollback.yml",
             "cloud-command-dispatch.yml",
             "server-control.yml",
+            "controller-control.yml",
+            "controller-recovery.yml",
         ):
             text = (ROOT / ".github/workflows" / workflow).read_text()
             permissions = text.split("\npermissions:\n", 1)[1].split("\n\n", 1)[0]
             with self.subTest(workflow=workflow):
                 self.assertIn("  pull-requests: write", permissions)
                 self.assertIn("  issues: write", permissions)
+                if workflow.startswith("controller-"):
+                    self.assertIn("  contents: read", permissions)
+                    self.assertIn("  actions: read", permissions)
         rollback = (ROOT / ".github/workflows/production-rollback.yml").read_text()
         self.assertIn("  contents: read", rollback)
         self.assertIn("  actions: read", rollback)
@@ -145,6 +151,17 @@ class HttpPrivacyTests(unittest.TestCase):
         self.assertEqual(stream.tell(), 0)
         self.assertEqual(result["http_reason"], "UNKNOWN")
         self.assertEqual(result["http_limits"], {})
+
+    def test_truncated_403_stays_private(self):
+        class Truncated(io.BytesIO):
+            def read(self, size=-1):
+                raise http.client.IncompleteRead(b"private")
+
+        exc = urllib.error.HTTPError("https://private.invalid", 403, "secret", {}, Truncated())
+        report = Trace().report(exc)
+        self.assertEqual(json.loads(report)["http_reason"], "UNKNOWN")
+        self.assertNotIn("secret", report)
+        self.assertNotIn("private", report)
 
 
 class ManualReservationTests(unittest.TestCase):

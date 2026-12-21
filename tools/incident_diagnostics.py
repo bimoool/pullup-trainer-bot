@@ -1,5 +1,6 @@
 """Bounded failure metadata only. Never render exceptions, URLs, bodies or credentials."""
 
+import http.client
 import json
 import re
 import urllib.error
@@ -87,7 +88,14 @@ def http_metadata(exc, status):
             message = payload.get("message") if isinstance(payload, dict) else None
             if isinstance(message, str):
                 reason = HTTP_403_REASONS.get(message, "UNKNOWN")
-    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+    except (
+        OSError,
+        http.client.HTTPException,
+        ValueError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ):
         pass
     return reason, limits
 
