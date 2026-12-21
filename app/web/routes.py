@@ -281,8 +281,9 @@ async def get_dashboard(
     if user is None:
         return DashboardResponse(status=context.status)
 
-    history = await WorkoutRepository(session).list_for_user(user.id)
-    streak = consecutive_streak_length([record.performed_at.date() for record in history])
+    history = await TrainingSessionRepository(session).dashboard_workout_times(user.id)
+    timezone = resolve_timezone(user.timezone)
+    streak = consecutive_streak_length([moment.astimezone(timezone).date() for moment in history])
     # Та же точка отсчёта, что у перерыва/отдыха (legacy + нативные сессии), не только legacy-таблица.
     spacing = await MainSpacingService(session).status(user, now=now)
     days_since_last_workout = (

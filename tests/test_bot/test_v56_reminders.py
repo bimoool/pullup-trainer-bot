@@ -2,18 +2,25 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from aiogram.methods import SendMessage
+from sqlalchemy import select
 
 from app.bot import texts
 from app.config import settings
 from app.db.models import SubscriptionSource
 from app.db.models_program import TrainingSession
+from app.db.repositories.legacy_convergence import (
+    REASON_NATIVE_DUPLICATE,
+    LegacyConvergenceRepository,
+)
 from app.db.repositories.training_plans import TrainingPlanRepository
 from app.db.repositories.workout_sets import WorkoutSetRepository
+from app.domain.training_session_v2 import SessionOrigin
 from app.services.course_pass import CoursePassService
 from app.workers.training_reminder import send_training_reminders
 from tests.test_bot.conftest import make_callback_update
 from tests.test_bot.test_training_reminder import _record_history, _sent_texts
 from tests.test_web._v2_client import v2_get, v2_post
+from tests.test_web.test_dashboard import _record_workout
 from tests.test_web.test_v2_course_v5 import clock  # noqa: F401
 from tests.test_web.test_v2_course_v5_engine import VALID, _a_day, _event, _run
 
@@ -130,3 +137,29 @@ async def test_active_plan_continues_to_respect_rest(session, trained, dispatche
     await dispatcher.feed_update(bot, make_callback_update(telegram_id=uid, data="start_workout"), session=session)
     messages = _sent_texts(bot)
     assert messages and texts.CONTINUE_IN_PLAN not in messages
+
+
+@pytest.mark.parametrize(("hour", "streak"), [(18, 2), (19, 1)])
+async def test_dashboard_counts_native_and_legacy_main_once_across_local_month(session, trained, hour, streak):
+    async def counts():
+        body = (await v2_get(session, trained.telegram_id, "/api/dashboard")).json()
+        return body["workouts_count"], body["streak"]
+
+    # 01.11 (00:30 local) to 21.11 / 22.11. The streak resets at 21 full calendar days.
+    trained.timezone = "Asia/Yekaterinburg"
+    native = await session.scalar(select(TrainingSession).where(TrainingSession.user_id == trained.id))
+    native.performed_at = datetime(2026, 11, 21, hour, 30, tzinfo=UTC)
+    await session.commit()
+    assert await counts() == (1, 1)
+    await _record_workout(session, trained, performed_at=datetime(2026, 10, 31, 19, 30, tzinfo=UTC))
+    await session.commit()
+    copy = await session.scalar(select(TrainingSession).where(
+        TrainingSession.user_id == trained.id, TrainingSession.origin == SessionOrigin.LEGACY_BACKFILL.value,
+    ))
+    assert copy is not None
+    assert await counts() == (2, streak)
+    await LegacyConvergenceRepository(session).supersede_copy(
+        copy, reason=REASON_NATIVE_DUPLICATE, superseded_by_id=native.id,
+    )
+    await session.commit()
+    assert await counts() == (1, 1)

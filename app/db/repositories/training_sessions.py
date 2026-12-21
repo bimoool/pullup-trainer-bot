@@ -3,10 +3,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import ColumnElement, and_, delete, distinct, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, delete, distinct, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.models import Workout, WorkoutStatus
 from app.db.models_program import (
     Exercise,
     ExerciseCategory,
@@ -996,16 +997,36 @@ class TrainingSessionRepository:
         сессии не скрывает."""
         return and_(TrainingSession.status == SessionStatus.COMPLETED, cls.not_superseded())
 
+    @staticmethod
+    def _superseded_ids(user_id: int, origin: SessionOrigin) -> Select:
+        return select(TrainingSession.legacy_id).where(
+            TrainingSession.user_id == user_id, TrainingSession.origin == origin.value,
+            TrainingSession.legacy_id.is_not(None), TrainingSession.superseded_at.is_not(None),
+        )
+
     async def superseded_legacy_ids(self, user_id: int, origin: SessionOrigin) -> set[int]:
         """legacy_id строк старой схемы, чья нативная копия замещена — их legacy-карточка в Журнале не
         показывается (копия не входит в canonical_sessions, A6)."""
-        result = await self._session.execute(
-            select(TrainingSession.legacy_id).where(
-                TrainingSession.user_id == user_id, TrainingSession.origin == origin.value,
-                TrainingSession.legacy_id.is_not(None), TrainingSession.superseded_at.is_not(None),
-            ),
+        return set(await self._session.scalars(self._superseded_ids(user_id, origin)))
+
+    async def dashboard_workout_times(self, user_id: int) -> list[datetime]:
+        """One snapshot of completed legacy workouts and native MAIN sessions.
+
+        Keep both real sessions at equal timestamps. A legacy copy is never a
+        second workout, even before its legacy_id has been populated.
+        """
+        legacy = select(Workout.performed_at).where(
+            Workout.user_id == user_id,
+            Workout.status == WorkoutStatus.COMPLETED,
+            Workout.id.not_in(self._superseded_ids(user_id, SessionOrigin.LEGACY_BACKFILL)),
         )
-        return set(result.scalars().all())
+        native = select(TrainingSession.performed_at).where(
+            TrainingSession.user_id == user_id,
+            self.main_session_predicate(),
+            self.is_not_legacy_card(),
+            TrainingSession.origin.is_distinct_from(SessionOrigin.LEGACY_ELECTIVE.value),
+        )
+        return list(await self._session.scalars(legacy.union_all(native)))
 
     @staticmethod
     def is_not_legacy_card() -> ColumnElement[bool]:
