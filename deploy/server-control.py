@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,7 +25,7 @@ BIN = Path(__file__).resolve().parent
 BACKUPS = Path("/root/backups")
 LEDGER = BACKUPS / "cloud-operations"
 STAGING_LOCK = Path("/home/deploy/.deploy-staging.lock")
-ACTIONS = {"readiness", "prepare", "restore", "receipt", "adopt-runner"}
+ACTIONS = {"readiness", "prepare", "restore", "receipt", "adopt-runner", "adopt-staging-runner"}
 AUTHORIZED_KEYS = Path("/root/.ssh/authorized_keys")
 INITIAL_RUNNER_HASH = "7a1d42c1653fc443095b28809b888f110a3110b875eed58ecd5affc4f70d0dde"
 SHA_RE = r"[0-9a-f]{40}"
@@ -34,6 +35,10 @@ RUNNERS = (
     "rollback-production-guarded.sh",
     "prod-guarded-dispatch.sh",
 )
+BUNDLE_RELEASES = Path("/root/bin/control-plane/releases")
+STAGING_RUNNER = "deploy-staging-guarded-run.sh"
+# Reviewed staging baseline from #515. Later updates use only the last verified receipt.
+INITIAL_STAGING_HASH = "dc6a5b3bc1ee59e74a39da68e4602135519e8425f2ebe3b6862e7cf2542d7af0"
 STAGING_ROOT_UID = 0
 STAGING_RUNNER_LIMIT = 262144
 
@@ -165,34 +170,7 @@ def atomic_private(path, blob, mode=0o600):
             os.unlink(name)
 
 
-def adopt_runner(sha, operation):
-    # Versioned bundles activate together through the independent stable supervisor.
-    require(BIN.parent != Path("/root/bin/control-plane/releases"), "CONTROLLER_BUNDLE_REQUIRED")
-    # Called only after the durable operation claim, all three locks and busy checks.
-    # Fixed source and destination; no candidate program is executed (bash -n only).
-    runner = BIN / "deploy-production-guarded-run.sh"
-    protected = [
-        BIN / name
-        for name in [
-            "server-control.py",
-            "prod-guarded-dispatch.sh",
-            "rollback-production-guarded.sh",
-        ]
-    ] + [AUTHORIZED_KEYS]
-    before = {}
-    for path in [runner, *protected]:
-        info = private_file(path)
-        before[path] = (info.st_dev, info.st_ino, sha256(path))
-    state_path = LEDGER / "runner-adopted.json"
-    expected = INITIAL_RUNNER_HASH
-    if state_path.exists() or state_path.is_symlink():
-        private_file(state_path)
-        state = json.loads(state_path.read_text())
-        require(state.get("state") == "VERIFIED", "ADOPTION_UNCERTAIN")
-        expected = state.get("runner_sha256")
-        require(
-            isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected), "ADOPTION_STATE"
-        )
+def trusted_main(sha):
     origin = command(["git", "-C", str(REPO), "remote", "get-url", "origin"]).decode().strip()
     require(
         origin
@@ -225,6 +203,37 @@ def adopt_runner(sha, operation):
         candidate_tree == trusted_tree and re.fullmatch(rb"[0-9a-f]{40}", candidate_tree),
         "TRUSTED_MAIN_TREE",
     )
+
+
+def adopt_runner(sha, operation):
+    # Versioned bundles activate together through the independent stable supervisor.
+    require(BIN.parent != BUNDLE_RELEASES, "CONTROLLER_BUNDLE_REQUIRED")
+    # Called only after the durable operation claim, all three locks and busy checks.
+    # Fixed source and destination; no candidate program is executed (bash -n only).
+    runner = BIN / "deploy-production-guarded-run.sh"
+    protected = [
+        BIN / name
+        for name in [
+            "server-control.py",
+            "prod-guarded-dispatch.sh",
+            "rollback-production-guarded.sh",
+        ]
+    ] + [AUTHORIZED_KEYS]
+    before = {}
+    for path in [runner, *protected]:
+        info = private_file(path)
+        before[path] = (info.st_dev, info.st_ino, sha256(path))
+    state_path = LEDGER / "runner-adopted.json"
+    expected = INITIAL_RUNNER_HASH
+    if state_path.exists() or state_path.is_symlink():
+        private_file(state_path)
+        state = json.loads(state_path.read_text())
+        require(state.get("state") == "VERIFIED", "ADOPTION_UNCERTAIN")
+        expected = state.get("runner_sha256")
+        require(
+            isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected), "ADOPTION_STATE"
+        )
+    trusted_main(sha)
     blob = command(
         ["git", "-C", str(REPO), "show", sha + ":deploy/deploy-production-guarded-run.sh"]
     )
@@ -486,7 +495,8 @@ def query(db, sql):
     )
 
 
-def staging_installed_hash():
+@contextmanager
+def staging_file():
     """Observe only the dispatcher's fixed deploy-owned executable, without following links."""
     fds = []
     try:
@@ -510,7 +520,7 @@ def staging_installed_hash():
             )
             chain.append((name, info))
 
-        name = "deploy-staging-guarded-run.sh"
+        name = STAGING_RUNNER
         fd = os.open(
             name,
             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
@@ -562,18 +572,28 @@ def staging_installed_hash():
                     == identity(info),
                     "UNKNOWN",
                 )
-        return "PRESENT", hashlib.sha256(blob).hexdigest()
-    except FileNotFoundError:
-        return ("UNKNOWN" if len(fds) == 4 else "ABSENT"), None
-    except KeyError:
-        return "UNKNOWN", None
-    except Refused as exc:
-        return str(exc), None  # Only the two literal local states above.
+        yield fds[-2], before, bytes(blob)
+    except FileNotFoundError as exc:
+        raise Refused("UNKNOWN" if len(fds) == 4 else "ABSENT") from exc
     except OSError as exc:
-        return ("UNTRUSTED" if exc.errno in {errno.ELOOP, errno.ENOTDIR} else "UNKNOWN"), None
+        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+            raise Refused("UNTRUSTED") from exc
+        raise
     finally:
         for fd in reversed(fds):
             os.close(fd)
+
+
+def staging_installed_hash():
+    try:
+        with staging_file() as (_, _, blob):
+            return "PRESENT", hashlib.sha256(blob).hexdigest()
+    except KeyError:
+        return "UNKNOWN", None
+    except Refused as exc:
+        return str(exc), None
+    except OSError:
+        return "UNKNOWN", None
 
 
 def staging_candidate_hash(sha, found):
@@ -618,6 +638,188 @@ def staging_runner_attestation(sha, found):
         if installed_state == candidate_state == "PRESENT"
         else None,
     }
+
+
+def staging_source(sha):
+    trusted_main(sha)
+    path = "deploy/" + STAGING_RUNNER
+    entry = command(["git", "-C", str(REPO), "ls-tree", sha, "--", path])
+    require(
+        re.fullmatch(rb"100755 blob [0-9a-f]{40}\t" + re.escape(path.encode()) + rb"\n", entry),
+        "STAGING_SOURCE_MODE",
+    )
+    state, expected = staging_candidate_hash(sha, True)
+    require(state == "PRESENT", "STAGING_SOURCE")
+    blob = command(["git", "-C", str(REPO), "cat-file", "blob", sha + ":" + path])
+    require(hashlib.sha256(blob).hexdigest() == expected, "STAGING_SOURCE_CHANGED")
+    syntax = subprocess.run(
+        ["bash", "-n"], input=blob, capture_output=True, timeout=15, check=False
+    )
+    require(syntax.returncode == 0, "STAGING_SOURCE_SYNTAX")
+    return blob
+
+
+def verify_staging_lock(directory, lock_fd, uid):
+    info = os.stat(STAGING_LOCK.name, dir_fd=directory, follow_symlinks=False)
+    require(
+        os.path.samestat(info, os.fstat(lock_fd))
+        and stat.S_ISREG(info.st_mode)
+        and info.st_uid == uid
+        and info.st_gid == pwd.getpwnam("deploy").pw_gid
+        and info.st_nlink == 1
+        and not info.st_mode & 0o7113
+        and info.st_mode & 0o600 == 0o600,
+        "STAGING_LOCK",
+    )
+
+
+def publish_staging(directory, lock_fd, before, previous, blob):
+    # Only the already-open, verified deploy directory. No path-based chmod/chown.
+    temp = ".staging-runner-" + os.urandom(16).hex()
+    fd = os.open(
+        temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=directory
+    )
+    try:
+        with os.fdopen(fd, "wb") as target:
+            target.write(blob)
+            target.flush()
+            os.fchmod(fd, 0o755)
+            os.fchown(fd, before.st_uid, before.st_gid)
+            os.fsync(fd)
+            created = os.fstat(fd)
+            with staging_file() as (current_dir, current, contents):
+                require(
+                    os.path.samestat(os.fstat(current_dir), os.fstat(directory))
+                    and os.path.samestat(before, current)
+                    and contents == previous,
+                    "STAGING_CHANGED",
+                )
+                verify_staging_lock(current_dir, lock_fd, current.st_uid)
+                pending = os.stat(temp, dir_fd=directory, follow_symlinks=False)
+                require(
+                    pending == created
+                    and pending.st_ctime_ns == created.st_ctime_ns
+                    and pending.st_mtime_ns == created.st_mtime_ns
+                    and pending.st_nlink == 1
+                    and pending.st_size == len(blob),
+                    "STAGING_TEMP",
+                )
+                os.replace(temp, STAGING_RUNNER, src_dir_fd=directory, dst_dir_fd=directory)
+                temp = None
+                os.fsync(directory)
+    finally:
+        if temp is not None:
+            os.unlink(temp, dir_fd=directory)
+
+
+def adopt_staging_runner(sha, operation, lock_fd):
+    """Replace one known staging script, never execute it or change the SSH dispatcher."""
+    require(BIN.parent == BUNDLE_RELEASES, "CONTROLLER_BUNDLE_REQUIRED")
+    blob = staging_source(sha)
+    candidate = hashlib.sha256(blob).hexdigest()
+    record = LEDGER / "staging-runner-adopted.json"
+    expected = INITIAL_STAGING_HASH
+    if record.exists() or record.is_symlink():
+        private_file(record)
+        state = json.loads(record.read_text())
+        require(state.get("state") in {"VERIFIED", "UNCHANGED"}, "STAGING_ADOPTION_UNCERTAIN")
+        expected = state["previous_sha256" if state["state"] == "UNCHANGED" else "runner_sha256"]
+
+    with staging_file() as (directory, before, previous):
+        verify_staging_lock(directory, lock_fd, before.st_uid)
+        actual = hashlib.sha256(previous).hexdigest()
+        require(actual == expected, "UNKNOWN_STAGING_RUNNER")
+        if candidate != actual:
+            backup = LEDGER / (operation + ".staging-before")
+            fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as target:
+                target.write(previous)
+                target.flush()
+                os.fsync(fd)
+            sync_directory(LEDGER)
+            require(sha256(backup) == actual, "STAGING_BACKUP")
+            state = {
+                "operation_id": operation,
+                "candidate": sha,
+                "previous_sha256": actual,
+                "runner_sha256": candidate,
+                "state": "RUNNING",
+            }
+            atomic_private(record, json.dumps(state, sort_keys=True).encode())
+            publish_staging(directory, lock_fd, before, previous, blob)
+    attestation = staging_runner_attestation(sha, True)
+    require(
+        attestation["match"] is True and attestation["installed"] == candidate,
+        "STAGING_VERIFY",
+    )
+    if candidate != actual:
+        state["state"] = "VERIFIED"
+        atomic_private(record, json.dumps(state, sort_keys=True).encode())
+    return {"previous_sha256": actual, "staging_runner_attestation": attestation}
+
+
+def reconcile_staging(store, sha, operation, result):
+    """Finish only this receipt/journal after a disconnect. Never republish a runner."""
+    record = LEDGER / "staging-runner-adopted.json"
+    if result["state"] == "VERIFIED" or not record.exists():
+        return result
+    locks = []
+    try:
+        # Receipt SSH calls bypass the outer dispatcher lock. Never race an active writer.
+        for path in [BACKUPS / ".prod-actions.lock", BACKUPS / ".prod-guarded.lock", STAGING_LOCK]:
+            locks.append(acquire_existing(path))
+        result = store.read(operation)
+        private_file(record)
+        state = json.loads(record.read_text())
+        if (
+            result["state"] == "VERIFIED"
+            or state.get("operation_id") != operation
+            or state.get("candidate") != sha
+            or result["stage"] == "unchanged"
+            or state.get("state") not in {"RUNNING", "VERIFIED", "UNCHANGED"}
+        ):
+            return result
+        backup = LEDGER / (operation + ".staging-before")
+        private_file(backup)
+        previous = sha256(backup)
+        require(previous == state["previous_sha256"], "STAGING_BACKUP")
+        with staging_file() as (directory, before, _):
+            verify_staging_lock(directory, locks[-1], before.st_uid)
+            seen = staging_runner_attestation(sha, True)
+            require(seen["candidate"] == state["runner_sha256"], "STAGING_SOURCE_CHANGED")
+            require(seen["installed"] in {previous, state["runner_sha256"]}, "STAGING_CHANGED")
+            os.fsync(directory)
+        if seen["match"] is not True:
+            require(state["state"] in {"RUNNING", "UNCHANGED"}, "STAGING_CHANGED")
+            # Only the previous known file survived. Retire this attempt without replay.
+            state["state"] = "UNCHANGED"
+            atomic_private(record, json.dumps(state, sort_keys=True).encode())
+            return finish(
+                store,
+                operation,
+                result["action"],
+                sha,
+                "unchanged",
+                "BLOCKED",
+                error="STAGING_NOT_PUBLISHED",
+            )
+        require(state["state"] != "UNCHANGED", "STAGING_CHANGED")
+        state["state"] = "VERIFIED"
+        atomic_private(record, json.dumps(state, sort_keys=True).encode())
+        return finish(
+            store,
+            operation,
+            result["action"],
+            sha,
+            "reconciled",
+            "VERIFIED",
+            {"previous_sha256": previous, "staging_runner_attestation": seen},
+        )
+    except (Refused, KeyError, OSError, ValueError):
+        return result
+    finally:
+        for fd in locks:
+            os.close(fd)
 
 
 def observation(sha):
@@ -909,10 +1111,14 @@ def cleanup_restore_container(name, operation):
     require(not present(), "CLEANUP_INCOMPLETE")
 
 
-def execute(action, sha, operation):
+def require_root():
     for root in [Path("/"), Path("/root"), BIN, BACKUPS]:
         trusted_directory(root)
     require(os.geteuid() == 0, "ROOT_REQUIRED")
+
+
+def execute(action, sha, operation):
+    require_root()
     if not LEDGER.exists():
         LEDGER.mkdir(mode=0o700)
         sync_directory(BACKUPS)
@@ -920,6 +1126,9 @@ def execute(action, sha, operation):
     if action == "receipt":
         result = store.read(operation)
         require(result.get("candidate") == sha, "RECEIPT_BINDING")
+        if result.get("action") == "adopt-staging-runner":
+            require(result.get("operation_id") == operation, "RECEIPT_BINDING")
+            return reconcile_staging(store, sha, operation, result)
         return result
     old = store.claim(operation, action, sha)
     if old is not None:
@@ -944,6 +1153,17 @@ def execute(action, sha, operation):
                 "VERIFIED",
                 adopt_runner(sha, operation),
             )
+        if action == "adopt-staging-runner":
+            return finish(
+                store,
+                operation,
+                action,
+                sha,
+                "staging-runner-verified",
+                "VERIFIED",
+                adopt_staging_runner(sha, operation, fds[-1]),
+            )
+        require(action == "restore", "ACTION")
         # A detached, bounded worker survives SSH loss; the durable claim is never replayed.
         private_log = LEDGER / (operation + ".worker.log")
         fd = os.open(private_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -965,7 +1185,9 @@ def execute(action, sha, operation):
             sha,
             "guard",
             "BLOCKED",
-            {"runner_state_unknown": True} if action == "adopt-runner" else None,
+            {"runner_state_unknown": True}
+            if action in {"adopt-runner", "adopt-staging-runner"}
+            else None,
             error=str(exc),
         )
     except (
@@ -983,7 +1205,9 @@ def execute(action, sha, operation):
             sha,
             "guard",
             "FAILED",
-            facts={"runner_state_unknown": True} if action == "adopt-runner" else None,
+            facts={"runner_state_unknown": True}
+            if action in {"adopt-runner", "adopt-staging-runner"}
+            else None,
             error="INTERNAL_FAILURE_PRIVATE_LOG_ONLY",
         )
     finally:

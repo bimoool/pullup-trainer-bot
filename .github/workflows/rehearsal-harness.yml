@@ -14,6 +14,7 @@ on:
       - deploy/course-upgrade-postcheck.sql
       - app/db/migrations/**
       - deploy/deploy-production-guarded-run.sh
+      - deploy/deploy-staging-guarded-run.sh
       - deploy/rollback-production-guarded.sh
       - deploy/prod-guarded-dispatch.sh
       - deploy/server-control.py

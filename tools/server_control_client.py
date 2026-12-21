@@ -132,6 +132,19 @@ def safe_receipt(raw, sha, operation):
     require(value.get("state") in {"RUNNING", "VERIFIED", "BLOCKED", "FAILED"}, "receipt state")
     if value.get("action") == "restore" and value["state"] == "VERIFIED":
         require(value.get("facts", {}).get("cleanup_verified") is True, "restore cleanup required")
+    if value.get("action") == "adopt-staging-runner" and value["state"] == "VERIFIED":
+        facts = value.get("facts")
+        require(
+            isinstance(facts, dict)
+            and set(facts) == {"previous_sha256", "staging_runner_attestation"},
+            "staging adoption facts",
+        )
+        require(
+            isinstance(facts["previous_sha256"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", facts["previous_sha256"])
+            and facts["staging_runner_attestation"]["match"] is True,
+            "staging verification required",
+        )
     return value
 
 
@@ -171,8 +184,8 @@ def authorize(api, env):
     require(op == "server-" + action and expected_sha == sha, "command binding")
     require(operation == (inputs["operation_id"] or "ops-" + comment_id), "operation binding")
     validate_pr(api("GET", f"pulls/{number}"), int(number), sha)
-    if action == "adopt-runner":
-        release_gates(api, "server-adopt-runner", sha, inputs)
+    if action in {"adopt-runner", "adopt-staging-runner"}:
+        release_gates(api, op, sha, inputs)
     if action in {"prepare", "restore"}:
         green_checks(api, sha)
     # A trusted dispatcher claim must exist; a direct workflow_dispatch is not an admission shortcut.
@@ -182,6 +195,11 @@ def authorize(api, env):
         comments = api("GET", f"issues/{number}/comments?per_page=100&page={page}")
         for item in comments:
             if item.get("user", {}).get("id") == BOT_ID and marker in item.get("body", ""):
+                if action == "adopt-staging-runner":
+                    require(
+                        claim is None and item["user"].get("login") == "github-actions[bot]",
+                        "ambiguous staging claim",
+                    )
                 claim = item
         if len(comments) < 100:
             break
@@ -223,7 +241,7 @@ def authorize(api, env):
         and run.get("head_branch") == "main",
         "untrusted dispatcher run",
     )
-    if action == "adopt-runner":
+    if action in {"adopt-runner", "adopt-staging-runner"}:
         from rollback_r1_recovery import original_comment
         from rollback_r1_recovery_client import provenance
 
@@ -233,10 +251,10 @@ def authorize(api, env):
             and re.fullmatch(r"[0-9a-f]{40}", env.get("GITHUB_SHA", "")),
             "trusted first-attempt adoption required",
         )
-        original_comment(comment, owner, number, f"/pullup server-adopt-runner {sha}", require)
+        original_comment(comment, owner, number, f"/pullup server-{action} {sha}", require)
         require(comment.get("id") == int(comment_id), "live comment identity")
         provenance(api, env, owner, match[1], WORKFLOW)
-        release_gates(api, "server-adopt-runner", sha, inputs)
+        release_gates(api, op, sha, inputs)
     return int(number), action, sha, operation
 
 
@@ -287,7 +305,9 @@ def ssh_call(root, host, action, sha, operation):
         check=False,
     )
     require(result.returncode == 0, "SSH outcome uncertain; query existing operation receipt")
-    return safe_receipt(result.stdout, sha, operation)
+    receipt = safe_receipt(result.stdout, sha, operation)
+    require(action == "receipt" or receipt.get("action") == action, "receipt action")
+    return receipt
 
 
 def main():

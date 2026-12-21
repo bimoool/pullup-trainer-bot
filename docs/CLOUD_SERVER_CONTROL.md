@@ -1,11 +1,11 @@
 # Cloud server control — reviewed bootstrap and acceptance
 
-Status: implementation candidate; **not installed or accepted end-to-end**.
-This is separate infrastructure work. Frozen product candidate remains
-`d9506be696f5883936f321a68c842dae19a17a22`; this PR does not deploy it, merge
-anything, run migrations, change formulas, create credentials or authorize apply.
+This document describes the guarded commands and their separate acceptance steps.
+For an actual release, consult the current PR head, checks and operation receipts.
+The table below records the original bootstrap plan. A merged change alone never
+authorizes activation.
 
-## Remaining local dependencies and their replacements
+## Original local dependencies and their replacements
 
 | Dependency observed in #377 | Replacement | Actual state / owner decision |
 | --- | --- | --- |
@@ -80,9 +80,34 @@ it does not prove a runner executed, a deployment succeeded or startup health
 passed. Existing authorization, claims, locks, admission and deployment behavior,
 including the implemented startup health waits, are unchanged.
 
-This source candidate is not installed runtime evidence. Integration and review
-must precede separate controller activation and an actual fresh observation.
-It performs no staging runner installation/adoption and does not close #360.
+### Updating the staging runner from the cloud
+
+Routine code edits, PR checks and readiness use the main cloud chat. When the
+staging script changes, the coordinator can request a separate update on the
+merged PR after explicit authorization. This path requires an active controller
+bundle supporting the new command and a trusted baseline (the reviewed #515
+script initially). An unknown installation still requires an administrator.
+
+1. Check the current head, full CI, rehearsal, authorization tests and review.
+   Confirm the merged tree matches protected main. Use readiness first. If the
+   server lacks the candidate, use the existing prepare operation and verify
+   its result. Skip replacement if both digests already match.
+2. With approval for that head, post the exact owner command
+   `/pullup server-adopt-staging-runner <exact-pr-head-sha>`. It accepts no
+   paths, script content, URLs or options. The dispatcher and child check the
+   original owner request, operation identity and trusted first attempts. The
+   server checks main independently under the existing locks. Only the fixed,
+   known staging runner can be replaced. The previous bytes are saved privately
+   before atomic publication. No script is run, deployment started or key changed.
+3. Verify the child job and its attributed receipt. On interruption, query
+   `/pullup server-receipt <exact-pr-head-sha> ops-<original-comment-id>`.
+   For this operation only, a receipt can reconcile the operation journal
+   under the same locks using the saved copy and installed digest. It never
+   repeats a replacement. An unchanged prior file leaves the attempt blocked.
+   Unknown contents or a missing proof require investigation.
+4. Verify a fresh readiness result with both sides `PRESENT` and `match=true`.
+   Staging preflight is separate. Follow the normal approval process for any
+   deployment, database change or controller activation.
 
 ## Receipts, serialization and failure handling
 
