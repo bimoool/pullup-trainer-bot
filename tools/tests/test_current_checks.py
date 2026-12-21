@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -11,6 +12,76 @@ from tools.tests.check_fixtures import SHA, CheckAPI
 
 
 class CurrentCheckTests(unittest.TestCase):
+    def carried_success(self):
+        # A partial rerun exposes only the new check in filter=latest, but both
+        # jobs have the original execution interval, steps and distinct IDs.
+        api = CheckAPI()
+        current = api.add("ruff", run_id=101, job_id=2001, attempt=2)
+        original, copy = api.jobs[101]
+        for job, check in zip((original, copy), (api.checks[0], current)):
+            job["completed_at"] = check["completed_at"] = "2026-11-10T12:00:30Z"
+            job["steps"] = [{"name": "lint", "status": "completed", "conclusion": "success"}]
+        original["created_at"] = "2026-11-10T11:59:59Z"
+        copy["created_at"] = "2026-11-10T12:05:00Z"
+        archive = deepcopy(api.checks)
+        api.checks.pop(0)
+
+        def read(method, path):
+            if "check-runs?filter=all&" in path:
+                return {"total_count": len(archive), "check_runs": deepcopy(archive)}
+            return api(method, path)
+
+        return read, api, original, copy, archive
+
+    def test_partial_rerun_retains_a_verified_success(self):
+        read, *_ = self.carried_success()
+        dispatch.green_checks(read, SHA)
+
+    def test_partial_rerun_after_failed_attempt_and_successful_retry(self):
+        read, api, old, new, archive = self.carried_success()
+        old["run_attempt"], new["run_attempt"] = 2, 3
+        api.add(
+            "ruff", run_id=101, job_id=999, conclusion="failure", started="2026-11-10T11:50:00Z"
+        )
+        archive.append(api.checks.pop())
+        api.runs[101]["run_attempt"] = 3
+        dispatch.green_checks(read, SHA)
+
+    def test_carried_success_requires_both_checks_and_matching_execution(self):
+        changes = [
+            lambda a, old, new, checks: checks.pop(0),
+            lambda a, old, new, checks: checks.pop(),
+            lambda a, old, new, checks: checks[0].update(conclusion="failure"),
+            lambda a, old, new, checks: checks[-1].update(status="queued"),
+            lambda a, old, new, checks: checks[0].update(check_suite={"id": 77}),
+            lambda a, old, new, checks: checks[0].update(app={"id": 99}),
+            lambda a, old, new, checks: checks[0].update(head_sha="b" * 40),
+            lambda a, old, new, checks: checks[0].update(details_url=new["html_url"]),
+            lambda a, old, new, checks: old.update(conclusion="cancelled"),
+            lambda a, old, new, checks: old.update(run_id=102),
+            lambda a, old, new, checks: old.update(head_sha="b" * 40),
+            lambda a, old, new, checks: old.update(run_attempt=3),
+            lambda a, old, new, checks: old.update(steps=[]),
+            lambda a, old, new, checks: old["steps"][0].update(name="other"),
+            lambda a, old, new, checks: old.update(completed_at="2026-11-10T12:00:31Z"),
+            lambda a, old, new, checks: new.update(created_at=new["completed_at"]),
+            lambda a, old, new, checks: old.update(check_run_url=new["check_run_url"]),
+            lambda a, old, new, checks: a.checks.pop(),
+            lambda a, old, new, checks: a.jobs[101].pop(0),
+            lambda a, old, new, checks: old.update(started_at="2026-11-10T11:59:59Z"),
+            lambda a, old, new, checks: old.update(created_at="2026-11-10T12:04:00Z"),
+            lambda a, old, new, checks: a.runs[101].update(run_attempt=3),
+            lambda a, old, new, checks: checks.append(
+                dict(checks[-1], id=3001, conclusion="failure", started_at="2026-11-10T12:10:00Z")
+            ),
+        ]
+        for index, change in enumerate(changes):
+            with self.subTest(case=index):
+                read, *args = self.carried_success()
+                change(*args)
+                with self.assertRaises(dispatch.Refused):
+                    dispatch.green_checks(read, SHA)
+
     def skipped_check(self, api, name="claude", workflow="claude.yml"):
         # Observed REST check/job metadata on bf0d55fb: a skipped job has no
         # execution interval, and GitHub recorded completion before start.
