@@ -11,6 +11,7 @@
 #               dry-run:   НЕ read-only — останавливает app/web, пишет backup, переключает checkout, собирает образы и ВЫПОЛНЯЕТ МИГРАЦИЮ БД;
 #                          convergence только проверяется (транзакции откатываются);
 #               apply:     то же + применяет convergence ТОЛЬКО к пользователям из <users>
+#               Для перехода b5d8e1f3a6c9 -> df7a9c5b3201 разрешены preflight и dry-run. Магазин должен оставаться выключенным.
 #     start     yes: запустить app/web после ВСЕХ успешных проверок; no: проверить всё и оставить app/web остановленными
 #     users     `-` (по умолчанию) или список внутренних users.id через запятую, подтверждённый владельцем по выводу dry-run.
 #               `-`: dry-run сводит/читает ВСЕХ пользователей (только чтение, показывает неразрешённые случаи); apply с `-` запрещён.
@@ -33,8 +34,7 @@
 set -euo pipefail
 
 PROJECT="pullup-staging"
-EXPECTED_FROM_REV="c3f7a9e2d5b1"          # ревизия staging, на которую рассчитан этот выкат (runbook §1.1)
-EXPECTED_TO_REV="b5d8e1f3a6c9"            # единственный Alembic head кандидата (runbook §4); иной head — стоп
+EXPECTED_FROM_REV=""; EXPECTED_TO_REV=""
 
 if [ "${GUARDED_TEST:-0}" = "1" ]; then   # переопределения — только для тестов с заглушками; на VPS игнорируются
   STAGING_DIR="${STAGING_DIR:?}"; BACKUP_DIR="${BACKUP_DIR:?}"; HEALTH_URL="${HEALTH_URL:?}"
@@ -76,6 +76,22 @@ log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 fail() { FAIL_RC="${FAIL_RC:-$1}"; FAIL_REASON="${FAIL_REASON:-$2}"; }   # первая причина побеждает
 die() { fail 1 "$*"; exit "$FAIL_RC"; }   # причина печатается очисткой (on_exit) — ПОСЛЕ остановки сервисов
 phase() { PHASE="$1"; PHASE_NAME="$2"; log "== [$1/9] $2"; }
+# Installed outside the checkout. The optional profile can hide shop from compose
+# ps, including during a checkout switch. Never implicitly start or stop sales.
+require_shop_offline() {
+  local ids cid status policy
+  ids="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=shop)" \
+    || die "cannot establish shop state"
+  while IFS= read -r cid; do
+    [ -n "$cid" ] || continue
+    [[ "$cid" =~ ^[0-9a-f]{12,64}$ ]] || die "invalid shop inventory"
+    status="$(docker inspect -f '{{.State.Status}}' "$cid")" || die "cannot inspect shop state"
+    [ "$status" = exited ] || die "shop writer not safely stopped"
+    policy="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$cid")" || die "cannot establish shop restart policy"
+    case "$policy" in no|unless-stopped) ;; *) die "unsafe shop restart policy" ;; esac
+  done <<< "$ids"
+}
+
 dc() { docker compose -p "$PROJECT" "$@"; }
 dbq() { bash -c "$STAGING_PSQL" <<<"$1"; }
 # Долгие команды — в фоне + wait: wait прерывается сигналом сразу (иначе bash ждёт конца команды), а PID известен очистке.
@@ -198,6 +214,21 @@ log "staging: HEAD=$PREV_SHA alembic=$PREV_REV db-container=$DBC"
 DB_NAME="$(docker exec "$DBC" sh -c 'echo "$POSTGRES_DB"')"
 case "$DB_NAME" in *staging*) ;; *) die "database name '$DB_NAME' does not contain 'staging' — refusing to continue" ;; esac
 # --- всё ниже проверяется ДО любой остановки/записи
+# Resolve reviewed source without executing the target before stopping writers.
+MIGRATIONS_TREE="$(git rev-parse --verify "${SHA}:app/db/migrations")" || die "migration tree unavailable"
+case "$MIGRATIONS_TREE" in
+  0a9fc27e3ff7af6736a8d53ba94935faa8fb3b62)
+    EXPECTED_FROM_REV=c3f7a9e2d5b1; EXPECTED_TO_REV=b5d8e1f3a6c9 ;;
+  4fd2b0cca8ba12536a7c03d7d011f64c7a431b52)
+    EXPECTED_FROM_REV=b5d8e1f3a6c9; EXPECTED_TO_REV=df7a9c5b3201
+    [ "$CONVERGE" != apply ] || die "course release cannot apply legacy convergence" ;;
+  *) die "migration tree not approved for guarded deploy" ;;
+esac
+if [ "$PREV_REV:$EXPECTED_TO_REV" = b5d8e1f3a6c9:df7a9c5b3201 ]; then
+  COURSE_POSTCHECK="$(git show "$SHA:deploy/course-upgrade-postcheck.sql")" || die "course postcheck unavailable"
+  [ "$(printf '%s\n' "$COURSE_POSTCHECK" | sha256sum | cut -d' ' -f1)" = "2c0b3ce1b3a9cb39b69fd4fa618f5cda5bbd1922042ea594267c0539cea70f72" ] || die "course postcheck changed"
+fi
+require_shop_offline
 case "$PREV_REV" in
   "$EXPECTED_FROM_REV"|"$EXPECTED_TO_REV") ;;
   *) die "unexpected alembic revision $PREV_REV (expected $EXPECTED_FROM_REV, or $EXPECTED_TO_REV after an earlier run)" ;;
@@ -249,8 +280,12 @@ done
 
 # ------------------------------------------------------------------------------------------------ 2 stop writers
 phase 2 "stop writers (app = bot+workers, web = Mini App); db and redis stay up"
+require_shop_offline
+BEFORE_STOP_REV="$(dbq "select version_num from alembic_version")" || die "cannot read alembic revision before stop"
+[ "$BEFORE_STOP_REV" = "$PREV_REV" ] || die "alembic revision changed before stop"
 WRITERS_STOPPED=1
 dc stop app web
+require_shop_offline
 conns="$(dbq "select count(*) from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid()")"
 [ "$conns" = "0" ] || die "$conns other connection(s) to the database remain after stopping app/web"
 W1="$(dbq "select coalesce(sum(n_tup_ins+n_tup_upd+n_tup_del),0) from pg_stat_user_tables")"
@@ -304,12 +339,14 @@ for svc in app web; do
 done
 
 # ------------------------------------------------------------------------------------------------ 6 migration
+require_shop_offline
 phase 6 "migration (single transaction)"
 dcrun app alembic heads > "$WORK/heads.txt"
 HEADS="$(grep -E '\(head\)' "$WORK/heads.txt" | awk '{print $1}')"
 [ -n "$HEADS" ] && [ "$(printf '%s\n' "$HEADS" | wc -l)" -eq 1 ] || die "expected exactly one Alembic head, got: $HEADS"
 [ "$HEADS" = "$EXPECTED_TO_REV" ] || die "Alembic head of $SHA is $HEADS, this guarded run is written for $EXPECTED_TO_REV"
 CUR="$(dbq "select version_num from alembic_version")"
+[ "$CUR" = "$PREV_REV" ] || die "alembic revision changed after stop"
 if [ "$CUR" = "$HEADS" ]; then
   log "WARNING: database already at head $HEADS (a previous run migrated it); the pre-migration backup is the one from that earlier run"
 elif [ "$CUR" = "$EXPECTED_FROM_REV" ]; then
@@ -322,7 +359,15 @@ log "alembic_version = $HEADS"
 
 # ------------------------------------------------------------------------------------------------ 7 data checks
 phase 7 "data checks after migration (expected transformations only)"
-"$WORK/tgt/staging_data_check.sh" after-migration "$WORK/data" "$WORK/tgt/staging-allowed-diff.txt"
+if [ "$PREV_REV:$EXPECTED_TO_REV" = b5d8e1f3a6c9:df7a9c5b3201 ]; then
+  COURSE_RESULT="$(dbq "$COURSE_POSTCHECK")" || die "course postcheck unavailable"
+  [ "$COURSE_RESULT" = t ] || die "course upgrade changed rights, orders, grants or consent"
+fi
+if [ "$EXPECTED_TO_REV" = df7a9c5b3201 ]; then
+  "$WORK/tgt/staging_data_check.sh" after-migration "$WORK/data" -
+else
+  "$WORK/tgt/staging_data_check.sh" after-migration "$WORK/data" "$WORK/tgt/staging-allowed-diff.txt"
+fi
 
 # ------------------------------------------------------------------------------------------------ 8 convergence
 phase 8 "convergence ($CONVERGE, users=$USERS)"
@@ -396,6 +441,7 @@ else
 fi
 
 # ------------------------------------------------------------------------------------------------ 9 start
+require_shop_offline
 if [ "$START" = "no" ]; then
   log "start=no: all checks passed; app/web remain STOPPED by request"
   summary
@@ -404,6 +450,7 @@ if [ "$START" = "no" ]; then
 fi
 phase 9 "start app/web, healthcheck, verify the running build"
 dc up -d --no-build app web
+require_shop_offline
 deadline=$((SECONDS + HEALTH_TIMEOUT))
 until bgwait curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; do
   [ "$SECONDS" -lt "$deadline" ] || die "healthcheck $HEALTH_URL did not pass within ${HEALTH_TIMEOUT}s"

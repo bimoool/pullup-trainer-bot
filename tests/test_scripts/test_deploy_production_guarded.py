@@ -57,6 +57,11 @@ if env.get("HANG_ON") and env["HANG_ON"] in joined and "--help" not in joined:
         st.setdefault("oneoffs", {})["oneoff-1"] = {"label": label, "running": True}; save()
     L("HANG " + env["HANG_ON"])
     time.sleep(float(env.get("HANG_SECONDS", "60")))
+if args[:2] == ["ps", "-aq"] and "label=com.docker.compose.service=shop" in args:
+    if env.get("STUB_SHOP_STATUS_FAIL"): sys.exit(1)
+    if env.get("STUB_SHOP_AFTER_STOP") and not (st["running"].get("app") if isinstance(st["running"], dict) else st["running"]):
+        out("acce55123456"); sys.exit(0)
+    out(env.get("STUB_SHOP_CIDS", "")); sys.exit(0)
 if args[:2] == ["ps", "-aq"]:
     flt = args[args.index("--filter") + 1] if "--filter" in args else ""
     want = flt.split("=", 2)[2] if flt.count("=") >= 2 else None
@@ -99,7 +104,7 @@ if args[0] == "compose":
         if "alembic heads" in cmd: out(env.get("STUB_HEADS", "b5d8e1f3a6c9 (head)")); sys.exit(0)
         if "alembic upgrade head" in cmd:
             if env.get("FAIL_MIGRATE"): sys.exit(1)
-            st["rev"] = "b5d8e1f3a6c9"; event("migration"); save(); sys.exit(0)
+            st["rev"] = env.get("STUB_TO_REV", "b5d8e1f3a6c9"); event("migration"); save(); sys.exit(0)
         if "python -c" in cmd:
             k = rest.index("-c")
             sys.exit(subprocess.run([sys.executable, "-c", rest[k + 1], *rest[k + 2:]], input=stdin, text=True).returncode)
@@ -158,6 +163,9 @@ if args[0] == "compose":
     sys.exit(0)
 if args[0] == "inspect":
     fmt, cid = args[2], args[3]
+    if fmt == "{{.State.Status}}":
+        out(env.get("STUB_SHOP_STATE", "running")); sys.exit(int(env.get("STUB_SHOP_INSPECT_FAIL", "0")))
+    if fmt == "{{.HostConfig.RestartPolicy.Name}}": out(env.get("STUB_SHOP_POLICY", "unless-stopped")); sys.exit(0)
     if "project.working_dir" in fmt: out(env.get("STUB_WORKDIR", env.get("PROD_DIR", "")))
     elif "project.config_files" in fmt: out(env.get("STUB_CONFIG_FILES", env.get("PROD_DIR", "") + "/docker-compose.yml"))
     elif "com.docker.compose.project" in fmt: out(env.get("STUB_DB_PROJECT", project))
@@ -186,6 +194,10 @@ if args[0] == "tag":
     if ref in (project + "-app", project + "-web"): st["latest"][ref.rsplit("-", 1)[-1]] = src
     save(); sys.exit(0)
 if args[0] == "exec":
+    if "q:course-defaults" in stdin:
+        out(env.get("STUB_COURSE_DEFAULTS", "t")); sys.exit(int(env.get("STUB_POSTCHECK_FAIL", "0")))
+    if "q:paid-state" in stdin: out(env.get("STUB_PAID_STATE", "0")); sys.exit(0)
+    if "stat -f -c %d" in joined: out(env.get("STUB_PG_INODES", "100000")); sys.exit(0)
     cmdline = " ".join(args)
     if "pg_dump" in cmdline:
         if env.get("FAIL_DUMP"): sys.exit(1)
@@ -235,7 +247,7 @@ if args[0] == "exec":
     if "pg_size_pretty" in sql: out("12 MB"); sys.exit(0)
     if "information_schema.tables" in sql:
         tables = ["users", "workouts", "elective_workouts", "subscriptions"]
-        if st["rev"] == "b5d8e1f3a6c9": tables += ["training_plans", "training_sessions", "program_inclusions"]
+        if st["rev"] in ("b5d8e1f3a6c9", "df7a9c5b3201"): tables += ["training_plans", "training_sessions", "program_inclusions"]
         for t in tables: out("select '%s' as tbl, count(*) as n, md5('x') as h from %s;" % (t, t))
         sys.exit(0)
     if " as tbl," in sql:
@@ -263,6 +275,8 @@ st_path = Path(os.environ["STUB_STATE"]); log = Path(os.environ["STUB_LOG"])
 st = json.loads(st_path.read_text()); args = sys.argv[1:]
 if args[:1] == ["-C"]: args = args[2:]
 log.open("a").write("git " + " ".join(args) + "\n")
+if args[:2] == ["rev-parse", "--verify"] and args[-1].endswith(":app/db/migrations"):
+    print(os.environ.get("MIGRATIONS_TREE", "0a9fc27e3ff7af6736a8d53ba94935faa8fb3b62")); sys.exit(0)
 if args[:2] == ["rev-parse", "HEAD"]: print(st["head"]); sys.exit(0)
 if args[:2] == ["rev-parse", "--verify"]:
     print(os.environ.get("GIT_RESOLVES_TO") or args[-1].split("^")[0]); sys.exit(0)
@@ -280,6 +294,10 @@ if args[0] == "checkout":
 if args[0] == "ls-tree":
     print(os.environ.get("CANDIDATE_QUERY_ENTRY", "100644 blob " + "a" * 40 + "\tscripts/sql/planless_classification.sql")); sys.exit(0)
 if args[0] == "show":
+    if args[-1].endswith(":deploy/course-upgrade-postcheck.sql"):
+        if os.environ.get("CHANGED_COURSE_SQL"): print("select true;")
+        else: sys.stdout.buffer.write(Path(os.environ["STUB_COURSE_SQL"]).read_bytes())
+        sys.exit(0)
     if args[-1].endswith(":scripts/sql/planless_classification.sql"):
         if os.environ.get("CANDIDATE_QUERY_BAD_HASH"): print("SELECT private_data FROM users")
         else: sys.stdout.buffer.write(Path(os.environ["STUB_PLANLESS_SQL"]).read_bytes())
@@ -354,6 +372,7 @@ def sandbox(tmp_path: Path):
         "PROD_MIN_DISK_MB": "1",
         "PROD_MIN_MEM_MB": "0",
         "STUB_STATE": str(state),
+        "STUB_COURSE_SQL": str(ROOT / "deploy/course-upgrade-postcheck.sql"),
         "STUB_LOG": str(log),
         "STUB_PLANLESS_SQL": str(ROOT / "scripts/sql/planless_classification.sql"),
         "TMPDIR": str(tmpdir),

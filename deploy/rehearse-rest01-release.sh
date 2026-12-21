@@ -16,6 +16,7 @@
 #   5. ЦЕЛЬ: на свежем восстановлении НОВЫЙ раннер (rehearse-check): verify-compatible до остановки и дважды после, все хэш-,
 #      same_legacy-, dry-run-, plan-guard-контроли и инварианты; затем независимо от раннера — отпечаток всех таблиц
 #      до/после (должен совпасть), собственный verify-compatible и подсчёт незавершённых legacy-занятий с неверным отдыхом.
+#      Для REHEARSE_TO_REV=df7a9c5b3201 сверяются все старые колонки и начальное состояние новых полей курса.
 #   6. по умолчанию удаляет копию данных (тома, дамп-копию, построчные выгрузки); сохраняет только отчёты без данных.
 #
 # Ресурсы: ВСЕ сборки (репетиции и самого раннера) идут в отдельном контейнерном билдере BuildKit с жёстким cgroup-потолком памяти без
@@ -36,10 +37,11 @@ PROJECT="${REHEARSE_PROJECT:-pullup-rehearsal-rest01}"
 DUMP="${REHEARSE_DUMP:-/root/backups/prod-pre-9fb76da-20261019T203942Z.dump}"
 OLD_CODE_SHA="${REHEARSE_OLD_CODE_SHA:-bd80bc9d5cc3683aa6eccdbba182a8fe4d9571d2}"          # prod HEAD (preflight 2026-10-20)
 CONTROL_SHA="${REHEARSE_CONTROL_SHA:-d1b237567d732d4d670232d8a060f9849c3132a8}"            # кандидат упавшего выката (дерево = 9fb76da)
-# Pin the reviewed same-schema compatibility runner, including bounded startup recovery.
+# Pin the reviewed runtime compatibility runner, including the additive course route.
 # Rehearsal does not install this runner on the production server.
-NEW_RUNNER_SHA256="${REHEARSE_NEW_RUNNER_SHA256:-e0773bd7d23020add0fb84f970a9fa887c9d458b5ba5d0940c04fb906a7821ee}"
+NEW_RUNNER_SHA256="${REHEARSE_NEW_RUNNER_SHA256:-8443c0e37b1f32ba71619be08c757fa367baa1109dad1fd736799d9c6adb4c40}"
 FROM_REV="${REHEARSE_FROM_REV:-b5d8e1f3a6c9}"
+TO_REV="${REHEARSE_TO_REV:-$FROM_REV}"
 WEB_PORT="${REHEARSE_WEB_PORT:-18781}"
 # Жёсткие потолки памяти (cgroup, БЕЗ swap): сборки идут в ОТДЕЛЬНОМ контейнерном билдере BuildKit, контейнеры проекта — со
 # своими mem_limit; превышение убивает ТОЛЬКО сборку/контейнер репетиции, а не хост.
@@ -134,6 +136,10 @@ fi
 SHA="$1"; SHA7="${SHA:0:7}"; TS="$(date -u +%Y%m%dT%H%M%SZ)"
 
 # --------------------------------------------------------------------------------------------- guards
+case "$FROM_REV:$TO_REV" in
+  b5d8e1f3a6c9:b5d8e1f3a6c9|b5d8e1f3a6c9:df7a9c5b3201|df7a9c5b3201:df7a9c5b3201) ;;
+  *) die "unreviewed rehearsal revision pair" ;;
+esac
 [ "$(id -u)" = 0 ] || die "run as root (docker, /root/backups)"
 [ "$(uname -s)" = Linux ] || die "Linux required"
 for t in docker git curl python3 flock sha256sum free df awk nice; do command -v "$t" >/dev/null || die "$t is required"; done
@@ -212,6 +218,10 @@ git merge-base --is-ancestor 628144fa5457c41512db41af214c97a085fcb4b6 "$SHA" || 
 git show "$SHA:deploy/deploy-production-guarded-run.sh" > "$BIN/runner-new.sh"
 got="$(sha256sum "$BIN/runner-new.sh" | awk '{print $1}')"
 [ "$got" = "$NEW_RUNNER_SHA256" ] || die "runner of $SHA has sha256 $got, expected pinned $NEW_RUNNER_SHA256"
+if [ "$TO_REV" != "$FROM_REV" ]; then
+  git show "$SHA:deploy/course-upgrade-postcheck.sql" > "$SQLD/course_defaults.sql"
+  [ "$(sha256sum "$SQLD/course_defaults.sql" | cut -d' ' -f1)" = "2c0b3ce1b3a9cb39b69fd4fa618f5cda5bbd1922042ea594267c0539cea70f72" ] || die "course postcheck changed"
+fi
 git show "$CONTROL_SHA:deploy/deploy-production-guarded-run.sh" > "$BIN/runner-old.sh"
 git show "$SHA:deploy/rollback-production-guarded.sh" > "$BIN/rollback-production-guarded.sh"
 chmod 700 "$BIN"/*.sh
@@ -279,6 +289,15 @@ cat > "$SQLD/fingerprint.sql" <<'SQL'
 select format('select %L||''|''||count(*)||''|''||coalesce(md5(string_agg(md5(t::text), '''' order by md5(t::text))),''-'') from %I t', tablename, tablename)
 from pg_tables where schemaname = 'public' order by tablename
 \gexec
+SQL
+# Snapshot all original columns, including tables without ids, before the
+# additive upgrade. The generated projection is reused unchanged afterwards.
+cat > "$SQLD/course_projection.sql" <<'SQL'
+select format('select %L||''|''||count(*)||''|''||coalesce(md5(string_agg(md5(t::text), '''' order by md5(t::text))),''-'') from (select %s from public.%I) t;',
+       tablename, string_agg(quote_ident(column_name), ',' order by ordinal_position), tablename)
+from pg_tables join information_schema.columns on table_schema=schemaname and table_name=tablename
+where schemaname='public' and tablename <> 'alembic_version'
+group by tablename order by tablename;
 SQL
 cat > "$SQLD/active_wrong_rest.sql" <<'SQL'
 -- Незавершённые (status = started) нативные занятия legacy STEP-курса (не V5.6) и их отдых; блок 0 = А, блок 1 = Б.
@@ -373,9 +392,9 @@ snapshot() { # <label>: отпечатки ВСЕХ таблиц + постро�
   done
   log "snapshot $1: $(wc -l < "$SNAP/fp_$1.txt") tables fingerprinted"
 }
-run_runner() { # <runner> <candidate sha> <logfile>; возвращает код раннера; в своей группе процессов (аварийно убивается целиком)
+run_runner() { # <runner> <candidate sha> <logfile> <to-rev>; возвращает код раннера; в своей группе процессов (аварийно убивается целиком)
   run_job "$3" env PROD_DIR="$CLONE" PROD_PROJECT="$PROJECT" PROD_BACKUP_DIR="$BACKUPS" PROD_COMPOSE_FILES="$CF" \
-    PROD_EXPECTED_FROM_REV="$FROM_REV" PROD_EXPECTED_TO_REV="$FROM_REV" PROD_HEALTH_TIMEOUT=360 \
+    PROD_EXPECTED_FROM_REV="$FROM_REV" PROD_EXPECTED_TO_REV="$4" PROD_HEALTH_TIMEOUT=360 \
     PROD_HEALTH_URL="http://127.0.0.1:${WEB_PORT}/health" PROD_MIN_MEM_MB="$PROD_FLOOR_MB" \
     COMPOSE_PARALLEL_LIMIT=1 BUILDX_BUILDER="$BUILDER" \
     bash -c 'cd "$1" && shift && exec nice -n 19 "$@"' _ "$CLONE" "$1" "$2" rehearse-check
@@ -386,7 +405,7 @@ CONTROL_RESULT="skipped"
 if [ "$CONTROL" = 1 ]; then
   log "== [3] CONTROL: the previous runner on the failed candidate must reproduce the phase-8 abort"
   prepare_state; snapshot control-before
-  rc=0; run_runner "$BIN/runner-old.sh" "$CONTROL_SHA" "$RUN_REPORT/control-runner.log" || rc=$?
+  rc=0; run_runner "$BIN/runner-old.sh" "$CONTROL_SHA" "$RUN_REPORT/control-runner.log" "$FROM_REV" || rc=$?
   snapshot control-after
   if [ "$rc" != 0 ] && grep -q 'pre-existing (legacy) data changed after-backfill' "$RUN_REPORT/control-runner.log"; then
     CONTROL_RESULT="reproduced: $(grep -o 'pre-existing (legacy) data changed after-backfill: tables [a-z_ ]*' "$RUN_REPORT/control-runner.log" | head -1 || true)"
@@ -408,7 +427,13 @@ fi
 # --------------------------------------------------------------------------------------------- 4 target run (new runner)
 log "== [4] TARGET: fresh restore, the NEW runner on the candidate $SHA"
 prepare_state; snapshot before
-rc=0; run_runner "$BIN/runner-new.sh" "$SHA" "$RUN_REPORT/target-runner.log" || rc=$?
+if [ "$TO_REV" != "$FROM_REV" ]; then
+  psql_db < "$SQLD/course_projection.sql" > "$SNAP/original_columns.sql"
+  [ -s "$SNAP/original_columns.sql" ] || die "empty projection for course rehearsal"
+  psql_db < "$SNAP/original_columns.sql" > "$SNAP/old_before.txt"
+  [ "$(wc -l < "$SNAP/old_before.txt")" -eq "$(( $(wc -l < "$SNAP/fp_before.txt") - 1 ))" ] || die "incomplete original projection"
+fi
+rc=0; run_runner "$BIN/runner-new.sh" "$SHA" "$RUN_REPORT/target-runner.log" "$TO_REV" || rc=$?
 tail -n 12 "$RUN_REPORT/target-runner.log" | sed 's/^/    runner| /'
 [ "$rc" = 0 ] || die "new runner failed (exit $rc): see $RUN_REPORT/target-runner.log"
 grep -q 'existing runtime compatibility verified read-only before stopping writers' "$RUN_REPORT/target-runner.log" || die "verify-compatible pre-stop step did not run"
@@ -418,7 +443,16 @@ grep -q 'REHEARSAL OK' "$RUN_REPORT/target-runner.log" || die "runner did not re
 log "runner: verify-compatible path taken, no backfill apply, REHEARSAL OK"
 
 snapshot after
-if diff -u "$SNAP/fp_before.txt" "$SNAP/fp_after.txt" > "$RUN_REPORT/fingerprint.diff"; then
+if [ "$TO_REV" != "$FROM_REV" ]; then
+  COURSE_RESULT="$(psql_db < "$SQLD/course_defaults.sql")" || die "course postcheck unavailable"
+  [ "$COURSE_RESULT" = t ] || die "course upgrade changed rights, orders, grants or consent"
+  [ "$(wc -l < "$SNAP/fp_after.txt")" -eq "$(( $(wc -l < "$SNAP/fp_before.txt") + 1 ))" ] || die "unexpected course table count"
+  psql_db < "$SNAP/original_columns.sql" > "$SNAP/old_after.txt"
+  cmp -s "$SNAP/old_before.txt" "$SNAP/old_after.txt" || die "pre-existing column values changed"
+  DATA_RESULT="all original application columns identical; course grants empty, access, orders and consent preserved"
+  log "$DATA_RESULT"
+elif diff -u "$SNAP/fp_before.txt" "$SNAP/fp_after.txt" > "$RUN_REPORT/fingerprint.diff"; then
+  DATA_RESULT="all public tables identical before/after"
   log "DATA UNCHANGED: all $(wc -l < "$SNAP/fp_before.txt") public tables identical (row count + md5 of every row) before/after the rehearsed release"
 else
   cat "$RUN_REPORT/fingerprint.diff"; die "table fingerprints differ after the release (see $RUN_REPORT/fingerprint.diff)"
@@ -462,7 +496,7 @@ log "per-session list (ids only): $RUN_REPORT/active-wrong-rest.txt — sessions
   echo "dump (read-only copy): $(basename "$DUMP") sha256 $(awk '{print $1}' "$DUMP.sha256")"
   echo "control (previous runner on d1b2375): $CONTROL_RESULT"
   echo "target (new runner): REHEARSAL OK, verify-compatible path, no backfill apply"
-  echo "data unchanged: all public tables identical before/after; calendar tables identical row by row"
+  echo "verified $FROM_REV -> $TO_REV: $DATA_RESULT; calendar tables identical row by row"
   echo "independent verify-compatible: verified"
 } > "$RUN_REPORT/SUMMARY.txt"
 cat "$RUN_REPORT/SUMMARY.txt"
