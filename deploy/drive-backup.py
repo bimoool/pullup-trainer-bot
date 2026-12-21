@@ -271,6 +271,9 @@ def perform(operation, root, settings, drive, dump):
         if previous.get("state") == "RUNNING":
             return {**previous, "state": "UNKNOWN", "error": "INTERRUPTED_NO_REPLAY"}
         return previous
+    # The durable receipt, its atomic replacement, and ciphertext coexist.
+    # An existing claim remains readable even when space is exhausted.
+    require(os.statvfs(root).f_favail >= 3, "INODE_RESERVE")
     result = {
         "operation": operation,
         "binding": binding(settings),

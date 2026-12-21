@@ -505,3 +505,17 @@ def test_local_cleanup_exception_cannot_skip_dump_horizon(tmp_path, monkeypatch)
     with pytest.raises(backup.Refused, match="^INTERRUPTED$"):
         backup.encrypted_dump(tmp_path / "output.age", tmp_path / "recipient", "backup-20261115")
     assert horizons == [700]
+
+
+def test_low_inode_space_blocks_new_claim_without_invalidating_old_receipt(setup, monkeypatch):
+    from types import SimpleNamespace
+
+    root, settings, calls, dump = setup
+    drive = Drive()
+    first = backup.perform("backup-20261115", root, settings, drive, dump)
+    monkeypatch.setattr(backup.os, "statvfs", lambda path: SimpleNamespace(f_favail=2))
+    assert backup.perform("backup-20261115", root, settings, drive, dump) == first
+    with pytest.raises(backup.Refused, match="INODE_RESERVE"):
+        backup.perform("backup-20261116", root, settings, drive, dump)
+    assert calls == ["dump"] and drive.uploads == 1
+    assert not list(root.glob("backup-20261116*"))

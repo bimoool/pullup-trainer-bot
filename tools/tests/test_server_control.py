@@ -119,6 +119,27 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(result["facts"]["available_ram_mib"], 477)
             self.assertFalse(result["facts"]["fresh_backup_created"])
 
+    def test_isolated_restore_checks_inode_reserve_on_backup_filesystem_before_dump(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            store = t.Receipts(root)
+            store.claim("ops-123", "restore", "a" * 40)
+            with (
+                patch.object(t, "LEDGER", root),
+                patch.object(t, "resources", return_value=(1200, 10000)),
+                patch.object(t.os, "statvfs", return_value=Mock(f_favail=2)) as space,
+                patch.object(t, "service", return_value=("synthetic-db", {})),
+                patch.object(t, "query", return_value=str(5 * 1048576)),
+                patch.object(t, "command") as command,
+            ):
+                t.restore_worker("a" * 40, "ops-123", store)
+                command.assert_not_called()
+            self.assertEqual(space.call_args.args[0], root)
+            result = store.read("ops-123")
+            self.assertEqual(result["state"], "BLOCKED")
+            self.assertEqual(result["error"], "INODE_RESERVE")
+            self.assertFalse(result["facts"]["fresh_backup_created"])
+
     def run_restore_fixture(self, *, uncertain_create=False, cleanup_fails=False):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -183,6 +204,16 @@ class ControlTests(unittest.TestCase):
         ):
             result = t.restore_worker("a" * 40, "ops-123", store)
         return result, store.read("ops-123"), writes, present
+
+    def test_inode_exhaustion_after_backup_blocks_container_creation(self):
+        with patch.object(t.os, "statvfs", side_effect=[Mock(f_favail=6), Mock(f_favail=1)]):
+            result, durable, _, present = self.run_restore_fixture()
+        self.assertEqual(result, durable)
+        self.assertTrue(result["facts"]["fresh_backup_created"])
+        self.assertEqual(result["state"], "BLOCKED")
+        self.assertEqual(result["stage"], "isolation")
+        self.assertEqual(result["error"], "INODE_RESERVE")
+        self.assertFalse(present)
 
     def test_restore_never_publishes_success_before_cleanup(self):
         result, durable, writes, present = self.run_restore_fixture()

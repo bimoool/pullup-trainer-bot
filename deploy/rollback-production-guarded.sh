@@ -73,6 +73,51 @@ onq() { docker exec -i "$DBC" sh -c "psql -U \"\$POSTGRES_USER\" -d $1 -At -v ON
 bgwait() { local rc=0; setsid "$@" <&0 & CHILD=$!; wait "$CHILD" || rc=$?; CHILD=""; return "$rc"; }
 COUNTS_SQL="select /*q:legacy-counts*/ (select count(*) from users)||'/'||(select count(*) from workouts)||'/'||(select count(*) from elective_workouts)||'/'||(select count(*) from subscriptions)"
 
+# A shop may exist even when its Compose profile is disabled or absent at PREV_SHA.
+# Never enable that profile or start a stale checkout while restoring app/web.
+require_shop_offline() {
+  local ids cid status policy
+  ids="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=shop)" \
+    || die "cannot verify shop containers"
+  [ -n "$ids" ] || return 0
+  while IFS= read -r cid; do
+    [[ "$cid" =~ ^[0-9a-f]{12,64}$ ]] || die "invalid shop container id"
+    status="$(docker inspect -f '{{.State.Status}}' "$cid")" || die "cannot verify shop state"
+    policy="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$cid")" || die "cannot verify shop restart policy"
+    [[ "$status" = exited && ( "$policy" = no || "$policy" = unless-stopped ) ]] \
+      || die "shop must be stopped and remain offline for guarded rollback"
+  done <<<"$ids"
+}
+
+# Existing R3 backups verify only legacy counts. A deployment rollback must
+# never discard a course cutover, grant, payment order or consent as a shortcut
+# to pausing sales. Return only one bit, including after app/web are stopped.
+require_prelaunch_state() {
+  local cohort="" used
+  case "$CUR_REV" in
+    df7a9c5b3201) cohort="or course_cohort is not null or return_offer_at is not null" ;;
+    c9d4e5f6a712) ;;
+    *) return 0 ;;
+  esac
+  used="$(dbq "select /*q:paid-state*/ (
+    exists(select 1 from users where paid_course or pending_days <> 0 or activation_deadline_at is not null
+      or sales_consent_at is not null or sales_stage <> 0 or sales_last_sent_at is not null or sales_last_key is not null $cohort)
+    or exists(select 1 from course_grants)
+    or exists(select 1 from pending_payments where external_order_id like 'course:%' or amount_rub is not null)
+  )::integer")" || die "cannot verify paid course state"
+  [ "$used" = 0 ] || die "R3 refused: paid course data present or unknown; preserve orders and access"
+}
+
+require_restore_inodes() {
+  # Check the PostgreSQL data filesystem itself. Allow space for a template
+  # database and main, VM, FSM and init forks for each TOC entry.
+  local free needed
+  free="$(docker exec "$DBC" sh -c 'stat -f -c %d "$PGDATA"')" || die "cannot verify PostgreSQL inodes"
+  [[ "$free" =~ ^[0-9]+$ ]] || die "unknown PostgreSQL inode availability"
+  needed=$((1024 + 4 * toc))
+  [ "$free" -ge "$needed" ] || die "insufficient PostgreSQL inodes for a second database"
+}
+
 loss_window() {
   if [ "$KIND" = "R1" ]; then
     echo "data loss: none (the database is not changed; R1 only switches app/web back to the previous images)"
@@ -120,22 +165,26 @@ DBC="$(dc ps -q db | head -n1)"
 [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$DBC")" = "$COMPOSE_FILES" ] || die "compose config files differ from the manifest"
 [ "$(docker inspect -f '{{.State.Running}}' "$DBC")" = "true" ] || die "db container is not running"
 [ "$(docker exec "$DBC" sh -c 'echo "$POSTGRES_DB"')" = "$DB_NAME" ] || die "POSTGRES_DB of the db container differs from the manifest ($DB_NAME)"
+require_shop_offline
 for pair in "app:$APP_ID" "web:$WEB_ID"; do
   docker image inspect -f '{{.Id}}' "${pair#*:}" >/dev/null 2>&1 || die "previous ${pair%%:*} image ${pair#*:} no longer exists (pruned?) — R1/R3 code switch impossible, see runbook §7.5"
 done
 git cat-file -e "${PREV_SHA}^{commit}" 2>/dev/null || die "previous commit $PREV_SHA not found in $PROD_DIR"
 [ -z "$(git status --porcelain)" ] || die "checkout in $PROD_DIR is not clean"
 CUR_REV="$(dbq "select version_num from alembic_version")"
+[[ "$CUR_REV" =~ ^[0-9a-f]{12}$ ]] || die "unknown or ambiguous live revision"
 log "live: HEAD=$(git rev-parse HEAD) alembic=$CUR_REV; manifest: previous_sha=$PREV_SHA previous_alembic=$PREV_REV"
 if [ "$KIND" = "R1" ]; then
   [ "$CUR_REV" = "$PREV_REV" ] || die "R1 is not valid: alembic_version is $CUR_REV, not $PREV_REV (migrations ran) — use R3"
   [ -z "$(m backfill_started_at)" ] || die "R1 is not valid: the backfill has started (manifest backfill_started_at) — use R3"
 else
+  require_prelaunch_state
   { [ -f "$BACKUP" ] && [ -f "$BACKUP.sha256" ]; } || die "backup $BACKUP or its .sha256 is missing"
   sha256sum -c --quiet "$BACKUP.sha256" || die "backup checksum file does not verify"
   [ "$(sha256sum "$BACKUP" | cut -d' ' -f1)" = "$BACKUP_SHA" ] || die "backup sha256 differs from the manifest"
   toc="$(docker exec -i "$DBC" pg_restore -l < "$BACKUP" | wc -l)" || die "pg_restore -l failed"
   [ "$toc" -gt 10 ] || die "backup table of contents too short ($toc lines)"
+  require_restore_inodes
   need_mb=$(( $(du -m "$BACKUP" | cut -f1) * 3 + MIN_DISK_MB ))
   avail="$(df -Pm "$PROD_DIR" | awk 'NR==2{print $4}')"
   [ "${avail:-0}" -ge "$need_mb" ] || die "free disk ${avail} MB < ${need_mb} MB needed for a second copy of the database"
@@ -154,11 +203,14 @@ fi
 step "stop app/web (db stays up)"
 WRITERS_STOPPED=1
 dc stop app web
+require_shop_offline
 conns="$(dbq "select count(*) from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid()")"
 [ "$conns" = "0" ] || die "$conns other connection(s) to $DB_NAME remain after stopping app/web"
 
 if [ "$KIND" = "R3" ]; then
   # ---------------------------------------------------------------------------------------------- restore
+  require_prelaunch_state
+  require_restore_inodes
   RB="${DB_NAME}_rb_$TS"; FAILED="${DB_NAME}_failed_$TS"
   step "restore the pre-deploy dump into a NEW database $RB (the live database is not touched yet)"
   docker exec "$DBC" sh -c "createdb -U \"\$POSTGRES_USER\" $RB"
@@ -168,6 +220,8 @@ if [ "$KIND" = "R3" ]; then
   [ "$(onq "$RB" "$COUNTS_SQL")" = "$LEGACY_COUNTS" ] || die "restored legacy counts differ from the manifest ($LEGACY_COUNTS)"
   log "restored copy verified: alembic=$PREV_REV users/workouts/electives/subscriptions=$LEGACY_COUNTS"
   step "swap databases atomically: $DB_NAME -> $FAILED (kept), $RB -> $DB_NAME"
+  require_shop_offline
+  require_prelaunch_state
   conns="$(adminq "select count(*) from pg_stat_activity where datname in ('$DB_NAME','$RB')")"
   [ "$conns" = "0" ] || die "$conns connection(s) to $DB_NAME/$RB — cannot rename"
   # psql reads stdin in autocommit mode: both renames need an explicit transaction.
@@ -180,6 +234,7 @@ if [ "$KIND" = "R3" ]; then
 fi
 
 # ------------------------------------------------------------------------------------------------ previous code
+require_shop_offline
 step "previous code: checkout $PREV_SHA, :latest -> previous image IDs, start"
 git checkout --quiet --detach "$PREV_SHA"
 [ "$(git rev-parse HEAD)" = "$PREV_SHA" ] || die "HEAD != $PREV_SHA after checkout"
@@ -191,6 +246,7 @@ until bgwait curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; do
   [ "$SECONDS" -lt "$deadline" ] || die "healthcheck $HEALTH_URL did not pass within ${HEALTH_TIMEOUT}s"
   bgwait sleep 3
 done
+require_shop_offline
 for pair in "app:$APP_ID" "web:$WEB_ID"; do
   svc="${pair%%:*}"; want="${pair#*:}"
   cid="$(dc ps -q "$svc" | head -n1)"; [ -n "$cid" ] || die "$svc container missing after up"
