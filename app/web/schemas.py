@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_serializer, model_validator
 
 from app.bot.parsing import MAX_REPS, MIN_REPS
 
@@ -16,6 +16,13 @@ class HelloResponse(BaseModel):
     (замер есть, анкета не завершена), "done" (обычный путь, как раньше
     is_onboarded=True) — см. app/web/routes.py::hello."""
 
+    paid_course: bool = False
+    course_access: bool = False
+    legacy_sales_paused: bool = False
+    purchase_required: bool = False
+    price_stars: int | None = None
+    bot_url: str | None = None
+    activation_deadline_at: datetime | None = None
     name: str
     onboarding_step: Literal["not_registered", "baseline", "questionnaire", "done"]
     readiness_status: str | None
@@ -220,6 +227,11 @@ class ProfileResponse(BaseModel):
     age: int | None = None
     timezone: str | None = None
     timezone_label: str | None = None
+
+    @field_serializer("weight_kg", when_used="json-unless-none")
+    def serialize_weight(self, weight: Decimal) -> str:
+        # A fresh SELECT returns NUMERIC(5, 2), even for whole kilograms.
+        return format(weight.normalize(), "f")
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -572,25 +584,9 @@ class AnalyticsResponse(BaseModel):
 
 
 class SubscriptionResponse(BaseModel):
-    """Раздел подписки/оплаты Mini App (issue #53, волна 1) — тот же
-    format_subscription_status, что "Профиль" (app/web/routes.py::get_profile),
-    расширенный полями оплаты. status — сырое значение
-    app.db.models.SubscriptionStatus ("none"/"trial"/"active"/"expired"),
-    status_label — готовый текст для отображения, оба вместе (не только
-    label), чтобы фронтенд мог решить, показывать ли блок "Тарифы и
-    реквизиты" (see pricing_text_html) отдельно от текста статуса.
-
-    pricing_text_html — app.bot.texts.PRICING_TEXT как есть, без
-    пересборки в отдельные JSON-поля: реквизиты (ИНН/ОГРН) уже согласованы
-    с модерацией Робокассы, дублирование их в структурированном виде
-    развело бы два источника при следующей правке текста. Источник
-    полностью статический (не пользовательский ввод) — безопасен для
-    рендера как HTML на фронтенде.
-
-    is_onboarded=False — единственный случай, когда остальные поля пустые
-    (тот же принцип, что у ProfileResponse/HelloResponse); price_rub/days/
-    pricing_text_html/robokassa_available заполнены всегда, они не зависят
-    от того, онбордился ли пользователь."""
+    """Тариф доступен до регистрации. Для нового курса показываем только цену в Stars.
+    Текст тарифа формируется на сервере без включения пользовательских данных.
+    """
 
     is_onboarded: bool
     status: str | None = None
@@ -599,10 +595,22 @@ class SubscriptionResponse(BaseModel):
     # #300 / D6: серверный ответ «доступны ли курсовые тренировки» (от subscription_expires_at). Подсказка для UI;
     # истина — 402 subscription_required на старте.
     has_access: bool = False
-    price_rub: int
+    price_rub: int | None
     days: int
     pricing_text_html: str
     robokassa_available: bool
+    paid_course: bool = False
+    can_purchase: bool = False
+    retained_access: bool = False
+    returning_member: bool = False
+    payment_pending: bool = False
+    course_seller: str | None = None
+    course_offer_url: str | None = None
+    course_privacy_url: str | None = None
+    baseline_required: bool = False
+    price_stars: int | None = None
+    bot_url: str | None = None
+    activation_deadline_at: datetime | None = None
 
 
 class PaymentLinkResponse(BaseModel):
@@ -999,9 +1007,8 @@ class ElectivePlanResponse(BaseModel):
 
     status: "not_onboarded"/"needs_first_workout" — форма не показывается,
     тот же принцип, что и у остальных *PlanResponse (см. WorkoutPlanResponse).
-    Нет статуса "no_access" — факультатив, предусмотренный программой «Подтягивания», бесплатен (решение
-    владельца 2026-10-17, уточнение), ни в боте (handle_electives_start), ни здесь. "ready" — остальные поля
-    заполнены.
+    При отсутствии доступа к программе сервер возвращает HTTP 402.
+    "ready" — остальные поля заполнены.
 
     elective_allowed=False — недельный лимит (elective_limit,
     entries_this_week) уже исчерпан — фронтенд обязан показать явный текст

@@ -3,6 +3,11 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.*
+secrets/
+webapp-frontend/e2e/node_modules/
+webapp-frontend/e2e/test-results/
+webapp-frontend/e2e/playwright-report/
 .git/
 .pytest_cache/
 .ruff_cache/

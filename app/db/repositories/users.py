@@ -2,9 +2,21 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
-from app.db.models import BodyMetric, Gender, SubscriptionStatus, User
+from app.config import settings
+from app.db.models import (
+    BodyMetric,
+    Gender,
+    PendingPayment,
+    PendingPaymentStatus,
+    Subscription,
+    SubscriptionSource,
+    SubscriptionStatus,
+    User,
+)
 from app.db.repositories.body_metrics import BodyMetricRepository
 
 
@@ -13,10 +25,45 @@ class UserRepository:
         self._session = session
 
     async def create(self, *, telegram_id: int, username: str | None = None) -> User:
-        user = User(telegram_id=telegram_id, username=username)
+        user = User(telegram_id=telegram_id, username=username, paid_course=settings.course_registration_enabled(telegram_id))
         self._session.add(user)
         await self._session.flush()
         return user
+
+    async def get_or_register(self, telegram_id: int) -> User:
+        """Bot and Mini App can open simultaneously. Never overwrite an existing account's cohort."""
+        user = await self.get_by_telegram_id(telegram_id)
+        if user is not None:
+            return user
+        await self._session.execute(
+            insert(User)
+            .values(telegram_id=telegram_id, paid_course=settings.course_registration_enabled(telegram_id))
+            .on_conflict_do_nothing(index_elements=[User.telegram_id])
+        )
+        return (await self._session.scalars(select(User).where(User.telegram_id == telegram_id))).one()
+
+    async def legacy_course_accounts(
+        self, *, cutoff: datetime, lock: bool
+    ) -> list[tuple[User, bool, bool]]:
+        """Snapshot only. Stars history is a reconciliation hint, never a contract status."""
+        pending = select(PendingPayment.id).where(
+            PendingPayment.user_id == User.id, PendingPayment.status == PendingPaymentStatus.PENDING,
+        ).exists()
+        stars_history = select(Subscription.id).where(
+            Subscription.user_id == User.id, Subscription.source == SubscriptionSource.STARS,
+        ).exists()
+        query = (
+            select(User, pending, stars_history)
+            .options(load_only(
+                User.id, User.paid_course, User.course_cohort, User.return_offer_at,
+                User.sales_consent_at, User.subscription_status, User.subscription_expires_at,
+            ))
+            .where(User.paid_course.is_(False), User.course_cohort.is_(None), User.created_at <= cutoff)
+            .order_by(User.id)
+        )
+        if lock:
+            query = query.with_for_update()
+        return [(user, pending, stars) for user, pending, stars in await self._session.execute(query)]
 
     async def get_by_id(self, user_id: int) -> User | None:
         return await self._session.get(User, user_id)

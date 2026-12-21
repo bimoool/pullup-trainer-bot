@@ -461,6 +461,13 @@ class ProgramInclusionCreateRequest(BaseModel):
     # и входы V5.6 (§3) — та же схема, что PUT /program-inclusions/{id}/course/inputs.
     program_version: Literal["pullups_v5_6", "pullups_legacy_step"] | None = None
     course_inputs: CourseInputsRequest | None = None
+    if_absent: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def _no_restart_when_adding_once(self) -> "ProgramInclusionCreateRequest":
+        if self.if_absent and self.restart:
+            raise ValueError("if_absent и restart нельзя использовать одновременно")
+        return self
 
 
 # --- Сессии ---------------------------------------------------------------------------

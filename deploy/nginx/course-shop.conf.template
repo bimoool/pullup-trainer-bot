@@ -1,0 +1,25 @@
+# Render SHOP_HOST and SHOP_PORT before installation. Only for a dedicated
+# server_name with a validated TLS certificate. Never include under the Mini App.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name ${SHOP_HOST};
+    ssl_certificate /etc/letsencrypt/live/${SHOP_HOST}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${SHOP_HOST}/privkey.pem;
+    access_log off;
+    # A proxy error can include the entire provider redirect query.
+    error_log /dev/null;
+    client_max_body_size 8k;
+    client_body_buffer_size 16k;
+
+    location ~ ^/(|checkout|return|status|health)$ {
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header X-Real-IP "";
+        proxy_read_timeout 15s;
+        proxy_next_upstream off;
+        proxy_pass http://127.0.0.1:${SHOP_PORT};
+    }
+    location / { return 404; }
+}

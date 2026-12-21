@@ -23,6 +23,7 @@ export type WebAppApi = {
   offEvent?: (event: string, handler: () => void) => void;
   openLink?: (url: string, options?: { try_instant_view?: boolean }) => void;
   openTelegramLink?: (url: string) => void;
+  openInvoice?: (url: string, callback: (status: "paid" | "pending" | "cancelled" | "failed") => void) => void;
   /** Bot API 6.2+: нативное подтверждение клиента (в Telegram Web window.confirm внутри iframe не показывается). */
   showConfirm?: (message: string, callback?: (confirmed: boolean) => void) => void;
   safeAreaInset?: Partial<Insets>;

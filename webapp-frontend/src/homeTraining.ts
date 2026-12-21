@@ -12,12 +12,14 @@ export type HomeTraining =
 
 type PlanLike = Pick<TrainingPlanResponseV2, "program_inclusions" | "plan_items" | "current_week_id" | "spacing" | "today">;
 
-export function pickHomeTraining(plan: PlanLike | null, localToday: string): HomeTraining {
+export function pickHomeTraining(plan: PlanLike | null, localToday: string, programId?: number): HomeTraining {
   if (plan === null || plan.current_week_id == null) {
     return { kind: "none" };
   }
   const today = plan.today ?? localToday;
-  const activeIds = new Set(plan.program_inclusions.filter((i) => i.is_active).map((i) => i.id));
+  const activeIds = new Set(plan.program_inclusions
+    .filter((i) => i.is_active && (programId === undefined || i.program_id === programId))
+    .map((i) => i.id));
   const candidates: PlanItemResponseV2[] = plan.plan_items
     .filter((item) => (
       item.plan_week_id === plan.current_week_id && !item.legacy_aggregate && item.status !== "removed"

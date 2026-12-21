@@ -1135,9 +1135,9 @@ export async function fetchPrograms(initDataRaw: string): Promise<ProgramRespons
 }
 
 export async function createProgramInclusion(
-  initDataRaw: string, programId: number,
+  initDataRaw: string, programId: number, options?: { if_absent: true },
 ): Promise<ProgramInclusionResponseV2> {
-  return apiV2Post("/api/v2/program-inclusions", initDataRaw, { program_id: programId });
+  return apiV2Post("/api/v2/program-inclusions", initDataRaw, { ...options, program_id: programId });
 }
 
 /** issue #266 — «Убрать курс из плана»: is_active=false, история остаётся. */

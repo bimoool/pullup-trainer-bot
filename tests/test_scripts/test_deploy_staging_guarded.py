@@ -66,6 +66,11 @@ if env.get("HANG_ON") and env["HANG_ON"] in joined and "--help" not in joined:
             state_path.write_text(json.dumps(st2)); L("LATE oneoff-late created"); sys.exit(143)
         _signal.signal(_signal.SIGTERM, _late)
     import time; time.sleep(float(env.get("HANG_SECONDS", "60")))
+if args[:2] == ["ps", "-aq"] and "label=com.docker.compose.service=shop" in args:
+    if env.get("STUB_SHOP_STATUS_FAIL"): sys.exit(1)
+    if env.get("STUB_SHOP_AFTER_STOP") and not (st["running"].get("app") if isinstance(st["running"], dict) else st["running"]):
+        out("acce55123456"); sys.exit(0)
+    out(env.get("STUB_SHOP_CIDS", "")); sys.exit(0)
 if args[:2] == ["ps", "-aq"]:
     flt = args[args.index("--filter") + 1] if "--filter" in args else ""
     want = flt.split("=", 2)[2] if flt.count("=") >= 2 else None
@@ -97,10 +102,10 @@ if args[0] == "compose":
     if sub == "up": st["running"] = True; st["up_done"] = True; save(); sys.exit(0)
     if sub == "run":
         cmd = " ".join(rest)
-        if "alembic heads" in cmd: out(NEW := "b5d8e1f3a6c9 (head)"); sys.exit(0)
+        if "alembic heads" in cmd: out(env.get("STUB_HEADS", "b5d8e1f3a6c9 (head)")); sys.exit(0)
         if "alembic upgrade head" in cmd:
             if env.get("FAIL_MIGRATE"): sys.exit(1)
-            st["rev"] = "b5d8e1f3a6c9"; save(); sys.exit(0)
+            st["rev"] = env.get("STUB_TO_REV", "b5d8e1f3a6c9"); save(); sys.exit(0)
         if "python -c" in cmd:
             if env.get("FAIL_CONV_CHECK"): sys.exit(1)
             import subprocess
@@ -131,6 +136,9 @@ if args[0] == "compose":
     sys.exit(0)
 if args[0] == "inspect":
     fmt, cid = args[2], args[3]
+    if fmt == "{{.State.Status}}":
+        out(env.get("STUB_SHOP_STATE", "running")); sys.exit(int(env.get("STUB_SHOP_INSPECT_FAIL", "0")))
+    if fmt == "{{.HostConfig.RestartPolicy.Name}}": out(env.get("STUB_SHOP_POLICY", "unless-stopped")); sys.exit(0)
     if "com.docker.compose.project" in fmt: out(env.get("DB_PROJECT", "pullup-staging"))
     elif ".State.Running" in fmt: out("true" if (cid == "dbc" or st.get("running")) else "false")
     elif ".State.Restarting" in fmt: out("false")
@@ -147,6 +155,8 @@ if args[:2] == ["image", "inspect"]:
     out("sha256:built-" + args[-1].rsplit("-", 1)[-1]); sys.exit(0)
 if args[0] == "tag": sys.exit(0)
 if args[0] == "exec":
+    if "q:course-defaults" in stdin:
+        out(env.get("STUB_COURSE_DEFAULTS", "t")); sys.exit(int(env.get("STUB_POSTCHECK_FAIL", "0")))
     cmdline = " ".join(args)
     if "pg_dump" in cmdline: sys.stdout.write("PGDMP" + "x" * 300); sys.exit(0)
     if "pg_restore -l" in cmdline:
@@ -175,6 +185,8 @@ from pathlib import Path
 st_path = Path(os.environ["STUB_STATE"]); log = Path(os.environ["STUB_LOG"])
 st = json.loads(st_path.read_text()); args = sys.argv[1:]
 log.open("a").write("git " + " ".join(args) + "\n")
+if args[:2] == ["rev-parse", "--verify"] and args[-1].endswith(":app/db/migrations"):
+    print(os.environ.get("MIGRATIONS_TREE", "0a9fc27e3ff7af6736a8d53ba94935faa8fb3b62")); sys.exit(0)
 if args[:2] == ["rev-parse", "HEAD"]: print(st["head"]); sys.exit(0)
 if args[0] == "status": print(os.environ.get("GIT_DIRTY", "")); sys.exit(0)
 if args[0] == "fetch": sys.exit(0)
@@ -182,6 +194,10 @@ if args[0] == "cat-file": sys.exit(1 if os.environ.get("NO_COMMIT") else 0)
 if args[0] == "checkout":
     st["head"] = args[-1]; st_path.write_text(json.dumps(st)); sys.exit(0)
 if args[0] == "show":
+    if args[-1].endswith(":deploy/course-upgrade-postcheck.sql"):
+        if os.environ.get("CHANGED_COURSE_SQL"): print("select true;")
+        else: sys.stdout.buffer.write(Path(os.environ["STUB_COURSE_SQL"]).read_bytes())
+        sys.exit(0)
     path = args[1].split(":", 1)[1]
     if path == "deploy/staging_data_check.sh":
         print("#!/usr/bin/env bash\necho \"CHECK $1\" >> \"$STUB_LOG\"\n[ \"${FAIL_CHECK:-}\" = \"$1\" ] && { echo \"stub check $1 failed\" >&2; exit 1; }\nexit 0")
@@ -235,6 +251,7 @@ def sandbox(tmp_path: Path):
         "BACKUP_DIR": str(tmp_path / "backups"),
         "HEALTH_URL": "http://127.0.0.1:1/health",
         "STUB_STATE": str(state),
+        "STUB_COURSE_SQL": str(ROOT / "deploy/course-upgrade-postcheck.sql"),
         "STUB_LOG": str(log),
         "TMPDIR": str(tmp_path),
     }

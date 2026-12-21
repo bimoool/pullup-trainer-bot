@@ -1,7 +1,4 @@
-"""ЕДИНСТВЕННЫЙ путь решения «можно ли тренироваться по программе / пользоваться Premium-функцией» на сервере
-(правила владельца 2026-10-07 и 2026-10-17, app/domain/program_access.py). Все гейты старта/записи тренировки и
-создания платного контента идут сюда, а не к SubscriptionService.is_entitled напрямую: бесплатная программа
-(«Подтягивания») доступна без Premium, всё остальное — только при действующем entitlement (D6/#300)."""
+"""Server-side access decisions for both the original and the paid course cohorts."""
 
 from datetime import datetime
 
@@ -36,6 +33,13 @@ class ProgramAccessService:
         self._session = session
         self._programs = ProgramRepository(session)
 
+    @staticmethod
+    def effective_level(user: User, level: str | None) -> str:
+        """Paid accounts require a pass for the same catalog entry that older accounts keep for free."""
+        if user.paid_course or level is None:
+            return ProgramAccessLevel.PREMIUM.value
+        return level
+
     async def inclusions_training_allowed(self, user: User, inclusion_ids: list[int], *, now: datetime) -> bool:
         """Тренировка по строкам этих инклюзий разрешена, если разрешена по каждой из их программ. Инклюзия, чья
         программа не найдена, считается платной (fail closed)."""
@@ -50,7 +54,8 @@ class ProgramAccessService:
         ids = sorted({inclusion_id for inclusion_id in inclusion_ids if inclusion_id is not None})
         levels_by_inclusion = await self._programs.access_levels_for_inclusions(ids)
         levels = [
-            levels_by_inclusion.get(inclusion_id) if inclusion_id is not None else EXTRA_TRAINING_ACCESS_LEVEL
+            self.effective_level(user, levels_by_inclusion.get(inclusion_id))
+            if inclusion_id is not None else EXTRA_TRAINING_ACCESS_LEVEL
             for inclusion_id in inclusion_ids
         ]
         return programs_training_allowed(levels, entitled=SubscriptionService.is_entitled(user, now=now))
@@ -90,7 +95,9 @@ class ProgramAccessService:
         Неизвестная программа — платная (fail closed; 404 решает вызывающий)."""
         program = await self._programs.get_by_id(program_id)
         level = program.access_level if program is not None else None
-        return program_training_allowed(level, entitled=SubscriptionService.is_entitled(user, now=now))
+        return program_training_allowed(
+            self.effective_level(user, level), entitled=SubscriptionService.is_entitled(user, now=now),
+        )
 
     @staticmethod
     def premium_feature_allowed(user: User, *, now: datetime) -> bool:
@@ -103,10 +110,11 @@ class ProgramAccessService:
         if not cls.premium_feature_allowed(user, now=now):
             raise SubscriptionRequiredError
 
-    @staticmethod
-    def legacy_pullup_cascade_allowed(user: User, *, now: datetime) -> bool:
+    @classmethod
+    def legacy_pullup_cascade_allowed(cls, user: User, *, now: datetime) -> bool:
         """Legacy-каскад подтягиваний (бот, старые /api/workout/*) — та же программа «Подтягивания»
         (LEGACY_PULLUP_CASCADE_ACCESS_LEVEL), то же решение."""
         return program_training_allowed(
-            LEGACY_PULLUP_CASCADE_ACCESS_LEVEL, entitled=SubscriptionService.is_entitled(user, now=now),
+            cls.effective_level(user, LEGACY_PULLUP_CASCADE_ACCESS_LEVEL),
+            entitled=SubscriptionService.is_entitled(user, now=now),
         )

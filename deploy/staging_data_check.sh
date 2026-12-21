@@ -52,7 +52,9 @@ after-migration)
   count_changed=$(awk -F'|' '$2!=$4{print $1" ("$2"->"$4")"}' "$w/hq_joined.txt")
   [ -z "$count_changed" ] || fail "row counts of pre-existing tables changed by the migrations: $count_changed"
   changed=$(awk -F'|' '$3!=$5{print $1}' "$w/hq_joined.txt" | sort)
-  allowed=$(grep -vE '^\s*(#|$)' "$allow" | sort)
+  # A release adding only new columns and tables has no legacy transformations.
+  allowed=""
+  if [ "$allow" != "-" ]; then allowed=$(grep -vE '^\s*(#|$)' "$allow" | sort); fi
   unexpected=$(comm -23 <(printf '%s\n' "$changed" | sed '/^$/d') <(printf '%s\n' "$allowed" | sed '/^$/d'))
   [ -z "$unexpected" ] || fail "pre-existing data changed in tables outside the allowed list ($allow): $(echo $unexpected)"
   echo "after-migration: changed tables = [$(echo $changed)] (allowed: [$(echo $allowed)])"

@@ -24,7 +24,7 @@ import { ProfileGroup, ProfileMetric, ProfileRow } from "./ProfileRows";
 import { SettingsScreen } from "./SettingsScreen";
 import { formatHeight, formatWeight } from "./units";
 
-type Props = { initDataRaw: string; onOpenSubscription: () => void; onOpenFaq: () => void };
+type Props = { initDataRaw: string; hideLegacyOffer?: boolean; onOpenSubscription: () => void; onOpenFaq: () => void };
 
 type ScreenState =
   | { phase: "loading" }
@@ -206,7 +206,7 @@ function WsfCard({ wsf }: { wsf: WsfStatus }) {
  *
  * "Справка" (issue #102) — тот же приём перехода, что подписка: только
  * кнопка здесь, полный текст на отдельном экране (FaqScreen через App.tsx). */
-export function ProfileScreen({ initDataRaw, onOpenSubscription, onOpenFaq }: Props) {
+export function ProfileScreen({ initDataRaw, hideLegacyOffer, onOpenSubscription, onOpenFaq }: Props) {
   const [state, setState] = useState<ScreenState>({ phase: "loading" });
   // Список ачивок (issue #66, п.1) — отдельный экран внутри вкладки, тот же
   // приём swap'а, что HistoryEditForm поверх HistoryScreen, не отдельная
@@ -318,6 +318,7 @@ export function ProfileScreen({ initDataRaw, onOpenSubscription, onOpenFaq }: Pr
   if (showSettings) {
     return (
       <SettingsScreen
+        hideLegacyOffer={hideLegacyOffer}
         initDataRaw={initDataRaw}
         profile={profile}
         onSaved={(updated) => setState({ phase: "ready", profile: updated })}

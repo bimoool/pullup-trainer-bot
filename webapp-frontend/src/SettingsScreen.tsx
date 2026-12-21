@@ -28,6 +28,7 @@ import { useBackButton } from "./useBackButton";
 import { sanitizeDecimalInput } from "./decimalInput";
 
 type Props = {
+  hideLegacyOffer?: boolean;
   initDataRaw: string;
   profile: ProfileResponse;
   onSaved: (profile: ProfileResponse) => void;
@@ -92,7 +93,7 @@ function Row({ icon, label, children }: { icon: IconName; label: string; childre
  * Правки живут в черновике — на сервер и в приложение попадают только по «Сохранить»;
  * «Отмена» отбрасывает всё. Хранение веса/роста метрическое: единицы — только показ/ввод.
  */
-export function SettingsScreen({ initDataRaw, profile, onSaved, onBack, onOpenSubscription }: Props) {
+export function SettingsScreen({ initDataRaw, hideLegacyOffer, profile, onSaved, onBack, onOpenSubscription }: Props) {
   // Telegram BackButton вместо/вместе с «← Назад» (#224): тот же обработчик, что у видимой кнопки.
   useBackButton(onBack, [onBack]);
   const saved = useDisplayPrefs();
@@ -299,14 +300,16 @@ export function SettingsScreen({ initDataRaw, profile, onSaved, onBack, onOpenSu
           <span className="settings-row-label">Подробнее о подписке</span>
           <Icon name="chevronRight" size={18} className="settings-row-chevron" />
         </button>
-        <button
-          type="button" className="settings-link-row" data-testid="settings-oferta"
-          onClick={() => openExternalLink(new URL(OFERTA_URL, window.location.origin).toString())}
-        >
-          <span className="settings-row-icon" aria-hidden="true"><Icon name="file" size={18} /></span>
-          <span className="settings-row-label">Открыть текст оферты</span>
-          <Icon name="chevronRight" size={18} className="settings-row-chevron" />
-        </button>
+        {!hideLegacyOffer && (
+          <button
+            type="button" className="settings-link-row" data-testid="settings-oferta"
+            onClick={() => openExternalLink(new URL(OFERTA_URL, window.location.origin).toString())}
+          >
+            <span className="settings-row-icon" aria-hidden="true"><Icon name="file" size={18} /></span>
+            <span className="settings-row-label">Открыть текст оферты</span>
+            <Icon name="chevronRight" size={18} className="settings-row-chevron" />
+          </button>
+        )}
       </div>
 
       <p className="section-title settings-group-title">Данные</p>

@@ -146,7 +146,8 @@ type WorkoutOrigin = { tab: "home" | "plans"; workoutId: number; fromJournal?: b
 
 export function App() {
   const [state, setState] = useState<LoadState>({ status: "loading" });
-  const [tab, setTab] = useState<Tab>("home");
+  // Only the bot's plan shortcut is supported. A URL cannot select a hidden tab or skip onboarding.
+  const [tab, setTab] = useState<Tab>(() => new URLSearchParams(window.location.search).get("tab") === "plans" ? "plans" : "home");
   // «+» на Главной → «Записать в журнал» (#263): счётчик запросов, 0 — шторку не открывать.
   const [journalLogRequest, setJournalLogRequest] = useState(0);
   // «Записать» на Workout Detail: тренировка, которой предзаполняется форма записи.
@@ -458,6 +459,16 @@ export function App() {
   }
 
   const isOnboarded = state.data.onboarding_step === "done";
+  if (!isOnboarded && state.data.purchase_required) {
+    return (
+      <div className="app-shell">
+        <SubscriptionScreen
+          initDataRaw={state.initDataRaw}
+          onAccess={() => void refetchHello(state.initDataRaw)}
+        />
+      </div>
+    );
+  }
   const startWorkout = (workoutId: number, title: string, fromJournal = false) => {
     setStartOrigin(tab === "home" || tab === "plans" ? { tab, workoutId, fromJournal } : null);
     setV2Session({ workoutId, title });
@@ -505,12 +516,15 @@ export function App() {
         <OnboardingScreen
           initDataRaw={state.initDataRaw}
           startStep={state.data.onboarding_step}
-          onComplete={() => void refetchHello(state.initDataRaw)}
+          paidCourse={state.data.paid_course}
+          activationDeadline={state.data.activation_deadline_at}
+          onComplete={() => { setTab("home"); void refetchHello(state.initDataRaw); }}
         />
       )}
       {isOnboarded && tab === "home" && (
         <HomeScreen
           initDataRaw={state.initDataRaw}
+          courseAccess={state.data.paid_course === true && state.data.course_access === true}
           onOpenPlans={() => setTab("plans")}
           onStartSession={(planItemIds, options) => setV2Session({ planItemIds, ...options })}
           onOpenJournalLog={() => { setJournalRestore(null); setJournalLogWorkoutId(null); setJournalLogRequest((value) => value + 1); setTab("journal"); }}
@@ -539,6 +553,7 @@ export function App() {
           onLiveActiveChange={setLiveWorkoutActive}
           onOpenFaq={() => openFaq("workout")}
           onOpenWarmup={() => setTab("warmup")}
+          onOpenPlans={() => setTab("plans")}
         />
       )}
       {isOnboarded && tab === "journal" && <HistoryScreen key={journalLogRequest} initDataRaw={state.initDataRaw} logRequest={journalLogRequest} logWorkoutId={journalLogWorkoutId} restore={journalRestore} onLogBack={logOrigin !== null ? backFromLogToWorkout : undefined} onOpenWorkout={(workoutId, restore) => { setJournalRestore(restore); setHomeWorkoutId(workoutId); setTab("home"); }} />}
@@ -546,6 +561,7 @@ export function App() {
       {isOnboarded && tab === "profile" && (
         <ProfileScreen
           initDataRaw={state.initDataRaw}
+          hideLegacyOffer={state.data.paid_course || state.data.legacy_sales_paused}
           onOpenSubscription={() => setTab("subscription")}
           onOpenFaq={() => openFaq("profile")}
         />

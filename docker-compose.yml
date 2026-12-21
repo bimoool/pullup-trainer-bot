@@ -101,6 +101,43 @@ services:
       retries: 5
       start_period: 10s
 
+  # Independent site. Explicit profile and an isolated HTTPS virtual host.
+  shop:
+    profiles: ["shop"]
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    command: ["uvicorn", "app.web.shop:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--no-proxy-headers"]
+    restart: unless-stopped
+    logging: *bounded-logging
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:-}
+      BOT_USERNAME: ${BOT_USERNAME:-}
+      DATABASE_URL: ${DATABASE_URL:-}
+      MINI_APP_URL: ${MINI_APP_URL:-}
+      PAID_COURSE_ENABLED: ${PAID_COURSE_ENABLED:-false}
+      COURSE_SALES_PAUSED: ${COURSE_SALES_PAUSED:-false}
+      COURSE_SHOP_ORIGIN: ${COURSE_SHOP_ORIGIN:-}
+      COURSE_PILOT_IDS: ${COURSE_PILOT_IDS:-}
+      COURSE_SELLER: ${COURSE_SELLER:-}
+      COURSE_OFFER_URL: ${COURSE_OFFER_URL:-}
+      COURSE_PRIVACY_URL: ${COURSE_PRIVACY_URL:-}
+      ROBOKASSA_MERCHANT_LOGIN: ${ROBOKASSA_MERCHANT_LOGIN:-}
+      ROBOKASSA_PASSWORD_1: ${ROBOKASSA_PASSWORD_1:-}
+      ROBOKASSA_PASSWORD_2: ${ROBOKASSA_PASSWORD_2:-}
+    ports:
+      - "127.0.0.1:${COURSE_SHOP_PORT:-18082}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      # /return remains available during a sales pause.
+      test: ["CMD", "python", "-c", "import os, urllib.request as u; from urllib.parse import urlsplit; u.urlopen(u.Request('http://127.0.0.1:8000/return', headers={'Host':urlsplit(os.environ['COURSE_SHOP_ORIGIN']).netloc}),timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+
 volumes:
   pgdata:
   redisdata:

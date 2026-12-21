@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { answerChecksV2, noWakeLock, openPreScreen, playSetsV2 } from "../fixtures/builderFlow";
 import { buildInitData, getTestBotToken } from "../fixtures/initData";
+import { openTab } from "../fixtures/parity";
 import { openAppAs } from "../fixtures/setup";
 import { confirmQuestions, mockTelegramWebConfirm } from "../fixtures/telegramMock";
 
@@ -98,6 +99,22 @@ test("V5.6 A: после последнего подхода — подтвер�
   const cards = await completedCard(page, 930_501, body.id);
   expect(cards).toHaveLength(1); // журнал — один раз
   expect(cards[0].plan_item_id).not.toBeNull(); // занятие плана засчитано
+
+  // Только V5.6, без старого Workout. В день отдыха можно записать факультатив из «Планов».
+  await page.reload();
+  await openTab(page, "Планы");
+  const elective = page.getByTestId("plans-elective");
+  await elective.click();
+  const volume = page.getByRole("button", { name: "Подтягивания на объём" });
+  await volume.click();
+  await expect(page.getByText("Снаряд — собственный вес.")).toBeVisible();
+  await page.getByLabel("Итого повторений").fill("30");
+  await page.getByRole("button", { name: "Записать факультатив" }).click();
+  await expect(page.getByText("Факультатив записан")).toBeVisible();
+  await page.getByRole("button", { name: "Готово" }).click();
+  await elective.click();
+  await expect(page.getByText(/уже сделано 1 из 2/)).toBeVisible();
+  await expect(volume).toHaveCount(0);
 
   expect(apiFailures).toEqual([]);
   expect(noWakeLock(consoleErrors)).toEqual([]);

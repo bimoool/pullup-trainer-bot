@@ -11,6 +11,8 @@ on:
     paths:
       - deploy/rehearse-rest01-release.sh
       - deploy/rehearsal/**
+      - deploy/course-upgrade-postcheck.sql
+      - app/db/migrations/**
       - deploy/deploy-production-guarded-run.sh
       - deploy/rollback-production-guarded.sh
       - deploy/prod-guarded-dispatch.sh
@@ -48,15 +50,25 @@ jobs:
           python-version: "3.12"
       - name: Install app
         run: bash scripts/install-python.sh dev
+      # Seed with the original ORM as well as its migration head. The
+      # candidate model requires columns the pre-upgrade DB must not have.
+      - name: Check out the reviewed pre-course source for the fixture
+        uses: actions/checkout@v4
+        with:
+          ref: 4221b56d85c2bdef2d6426cc95a7aea716de8eae
+          path: .rehearsal-source
+          persist-credentials: false
       - name: Build the synthetic production-shaped dump
+        working-directory: .rehearsal-source
         env:
           BOT_TOKEN: ci-rehearsal-token
           DATABASE_URL: postgresql+asyncpg://pullup:pullup@127.0.0.1:55432/pullup
-          PYTHONPATH: ${{ github.workspace }}
+          PYTHONPATH: ${{ github.workspace }}/.rehearsal-source
         run: |
           docker run -d --name synthetic-pg -e POSTGRES_USER=pullup -e POSTGRES_PASSWORD=pullup -e POSTGRES_DB=pullup -p 127.0.0.1:55432:5432 postgres:16
           for i in $(seq 1 30); do docker exec synthetic-pg pg_isready -U pullup -d pullup && break; sleep 2; done
-          alembic upgrade head
+          test "$(alembic heads)" = "b5d8e1f3a6c9 (head)"
+          alembic upgrade b5d8e1f3a6c9
           python deploy/rehearsal/make_synthetic_dump.py
           mkdir -p /tmp/synthetic
           docker exec synthetic-pg pg_dump -U pullup -Fc pullup > /tmp/synthetic/prod-like.dump
@@ -67,7 +79,9 @@ jobs:
         run: |
           sudo mkdir -p /srv
           set -o pipefail
-          sudo env REHEARSE_DUMP=/tmp/synthetic/prod-like.dump bash deploy/rehearse-rest01-release.sh "$CANDIDATE" 2>&1 | tee /tmp/rehearsal-console.log
+          sudo env REHEARSE_DUMP=/tmp/synthetic/prod-like.dump \
+            REHEARSE_FROM_REV=b5d8e1f3a6c9 REHEARSE_TO_REV=df7a9c5b3201 \
+            bash deploy/rehearse-rest01-release.sh "$CANDIDATE" 2>&1 | tee /tmp/rehearsal-console.log
       - name: Collect reports
         if: always()
         run: |

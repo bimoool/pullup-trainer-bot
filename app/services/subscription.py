@@ -20,6 +20,10 @@ def entitled(status: SubscriptionStatus | str | None, expires_at: datetime | Non
     return expires_at is None or expires_at > now
 
 
+class PaymentOwnerConflict(ValueError):
+    """The reference is already credited to a different account."""
+
+
 class SubscriptionService:
     """Расчёт статуса подписки и поддержание кэша на users.subscription_*.
 
@@ -64,6 +68,27 @@ class SubscriptionService:
             user_id, status=SubscriptionStatus.TRIAL, expires_at=guaranteed_until,
         )
 
+    async def is_processed(
+        self,
+        user_id: int,
+        payment_reference: str,
+        *,
+        source: SubscriptionSource = SubscriptionSource.STARS,
+    ) -> bool:
+        """Lock in the same order as extend, including before course activation bookkeeping."""
+        await self._users.get_by_id_for_update(user_id)
+        return await self._payment_recorded(user_id, source, payment_reference)
+
+    async def _payment_recorded(
+        self, user_id: int, source: SubscriptionSource, payment_reference: str
+    ) -> bool:
+        if not payment_reference.strip():
+            raise ValueError("Missing payment reference")
+        owner = await self._subscriptions.payment_owner_for_update(source, payment_reference)
+        if owner is not None and owner != user_id:
+            raise PaymentOwnerConflict("Payment already belongs to another account")
+        return owner is not None
+
     async def extend(
         self,
         user_id: int,
@@ -72,6 +97,7 @@ class SubscriptionService:
         days: int,
         source: SubscriptionSource,
         payment_reference: str | None = None,
+        not_before: datetime | None = None,
     ) -> User:
         """Продлевает доступ — общий путь для Stars, монет и ручной выдачи
         администратором (источник различает их постфактум в истории).
@@ -82,7 +108,13 @@ class SubscriptionService:
         подписок (как и большинство SaaS), спека явно этого не описывает,
         но не описывает и альтернативы — беру это как разумный дефолт.
         """
-        started_at = await self._effective_start(user_id, now)
+        user = await self._users.get_by_id_for_update(user_id)
+        if payment_reference is not None and await self._payment_recorded(user_id, source, payment_reference):
+            return user
+        unbounded = user.subscription_status in _ACTIVE_STATUSES and user.subscription_expires_at is None
+        if unbounded and payment_reference is None:
+            return user
+        started_at = max(now, not_before or now, user.subscription_expires_at or now)
         ends_at = started_at + timedelta(days=days)
         await self._subscriptions.create(
             user_id=user_id,
@@ -92,6 +124,8 @@ class SubscriptionService:
             ends_at=ends_at,
             payment_reference=payment_reference,
         )
+        if unbounded:
+            return user
         return await self._users.update_subscription_cache(
             user_id, status=SubscriptionStatus.ACTIVE, expires_at=ends_at,
         )
@@ -116,7 +150,7 @@ class SubscriptionService:
         """Ничто не переводит статус в EXPIRED проактивно по истечении
         времени — кэш остаётся TRIAL/ACTIVE, пока кто-то явно не пересчитает
         его. Вызывать перед любой проверкой доступа."""
-        user = await self._users.get_by_id(user_id)
+        user = await self._users.get_by_id_for_update(user_id)
         if (
             user.subscription_status in _ACTIVE_STATUSES
             and user.subscription_expires_at is not None
@@ -129,7 +163,7 @@ class SubscriptionService:
 
     async def has_access(self, user_id: int, *, now: datetime) -> bool:
         user = await self.refresh_status(user_id, now=now)
-        return user.subscription_status in _ACTIVE_STATUSES
+        return self.is_entitled(user, now=now)
 
     @staticmethod
     def is_entitled(user: User, *, now: datetime) -> bool:
@@ -137,10 +171,8 @@ class SubscriptionService:
         без доверия кэшу статуса: кэш может говорить `trial`/`active` после истечения. Единый ответ для
         серверных гейтов v2 (старт курсовой сессии); админ-обхода нет — как в legacy has_access (ADMIN_IDS
         обходят только отдых между тренировками)."""
+        if getattr(user, "course_cohort", None) == "retained":
+            return True
+        if getattr(user, "activation_deadline_at", None) is not None:
+            return False
         return entitled(user.subscription_status, user.subscription_expires_at, now=now)
-
-    async def _effective_start(self, user_id: int, now: datetime) -> datetime:
-        user = await self._users.get_by_id(user_id)
-        if user.subscription_expires_at is not None and user.subscription_expires_at > now:
-            return user.subscription_expires_at
-        return now

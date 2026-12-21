@@ -55,7 +55,6 @@ from app.domain.multi_program import (
     plan_week_number,
 )
 from app.domain.plan_occurrence import MAIN_SLOT_KEY, InclusionStatus, derive_slots
-from app.domain.program_access import ProgramAccessLevel
 from app.domain.program_schedule import (
     block_role_title,
     block_target_label,
@@ -193,14 +192,15 @@ def _require_premium_feature(user) -> None:
     добавление в план, доп. тренировка, «Повторить») без действующей подписки — 402 subscription_required.
     Решение — ProgramAccessService (единый путь); вызывается ДО любой записи — при отказе ничего не создаётся."""
     if not ProgramAccessService.premium_feature_allowed(user, now=datetime.now(UTC)):
-        raise _subscription_required()
+        raise _subscription_required(user)
 
 
-def _program_response(program: Program, strategy_type_value: str | None) -> ProgramResponse:
+def _program_response(program: Program, strategy_type_value: str | None, user) -> ProgramResponse:
     return ProgramResponse(
         id=program.id, name=program.name, goal=program.goal,
         structure_type=program.structure_type.value, category=program.category,
-        progression_strategy_type=strategy_type_value, access_level=program.access_level,
+        progression_strategy_type=strategy_type_value,
+        access_level=ProgramAccessService.effective_level(user, program.access_level),
     )
 
 
@@ -219,7 +219,7 @@ def _program_inclusion_response(
         program_name=inclusion.snapshot.get("program_name", ""),
         is_active=inclusion.is_active, started_at=inclusion.started_at, expires_at=inclusion.expires_at,
         snapshot=inclusion.snapshot, progression_state=inclusion.progression_state,
-        access_level=access_level or ProgramAccessLevel.PREMIUM.value,
+        access_level=ProgramAccessService.effective_level(user, access_level),
     )
 
 
@@ -412,7 +412,7 @@ async def list_programs(
     init_data: InitData = Depends(get_validated_init_data),
     session: AsyncSession = Depends(get_session, scope="function"),
 ) -> ProgramListResponse:
-    await _require_user(session, init_data)
+    user = await _require_user(session, init_data)
     programs_repo = ProgramRepository(session)
     programs = await programs_repo.list_all()
     responses = []
@@ -422,7 +422,7 @@ async def list_programs(
             if program.progression_strategy_id is not None else None
         )
         strategy_type_value = strategy_profile.strategy_type.value if strategy_profile is not None else None
-        responses.append(_program_response(program, strategy_type_value))
+        responses.append(_program_response(program, strategy_type_value, user))
     return ProgramListResponse(programs=responses)
 
 
@@ -1160,6 +1160,7 @@ async def _create_inclusion(session: AsyncSession, user_id: int, body: ProgramIn
     """issue #305: версия программы и входы V5.6 — из запроса (по умолчанию текущая версия V5.6)."""
     return await ProgramInclusionService(session).create_inclusion(
         user_id=user_id,
+        reuse_active=body.if_absent,
         request=ProgramInclusionRequest(
             program_id=body.program_id, initial_target_a=body.initial_target_a,
             initial_target_b=body.initial_target_b, initial_volume_a=body.initial_volume_a,
@@ -1177,12 +1178,16 @@ async def create_program_inclusion(
     session: AsyncSession = Depends(get_session, scope="function"),
 ) -> ProgramInclusionResponse:
     user = await _require_user(session, init_data)
+    if body.if_absent:
+        # A first-time buyer may not have a plan row to lock yet. Serialize these
+        # requests by account before rechecking access, plan creation and enrolment.
+        user = await UserRepository(session).get_by_id_for_update(user.id)
     # Решение 2026-10-17: «другие программы» — Premium, в том числе добавление в план; бесплатная «Подтягивания» —
     # всегда. Проверка до создания инклюзии (при отказе план не меняется). Неизвестная программа — 404 ниже.
     if await ProgramRepository(session).get_by_id(body.program_id) is not None and not await ProgramAccessService(
         session,
     ).program_allowed(user, body.program_id, now=datetime.now(UTC)):
-        raise _subscription_required()
+        raise _subscription_required(user)
     try:
         inclusion = await _create_inclusion(session, user.id, body)
     except UnknownProgramVersionError as exc:
@@ -1736,7 +1741,7 @@ async def create_session(
         complex_ids=[b.complex_id for b in body.blocks if b.complex_id is not None],
         workout_definition_id=body.workout_definition_id,
     ):
-        raise _subscription_required()
+        raise _subscription_required(user)
     # #263: Журнал пишет прошедшие события — будущая дата отклоняется (небольшой
     # допуск на расхождение часов клиента и сервера).
     is_journal_entry = body.source == "backdated" or body.activity_type is not None
@@ -1820,15 +1825,20 @@ async def create_session(
     )
 
 
-def _subscription_required() -> HTTPException:
+def _subscription_required(user=None) -> HTTPException:
     """#300 / D6 + решение 2026-10-17: Premium-функция (платная программа, доп./своя тренировка, экспорт, свой
     контент) без действующей подписки — 402 с кодом, который Mini App переводит на экран подписки, не теряя
-    введённого. Бесплатная программа «Подтягивания» (ProgramAccessService) этим кодом не отвечает."""
+    введённого. Прежние пользователи сохраняют бесплатную программу."""
+    message = "Эта функция доступна с подпиской."
+    if user is not None and not user.paid_course:
+        message += " Программа «Подтягивания» остаётся бесплатной."
+    elif user is not None and user.activation_deadline_at and user.subscription_expires_at > datetime.now(UTC):
+        message = "Для активации подписки сделайте первый замер."
     return HTTPException(
         status.HTTP_402_PAYMENT_REQUIRED,
         {
             "code": "subscription_required",
-            "message": "Эта функция доступна с подпиской. Программа «Подтягивания» остаётся бесплатной.",
+            "message": message,
         },
     )
 

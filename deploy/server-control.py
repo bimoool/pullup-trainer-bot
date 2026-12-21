@@ -720,6 +720,8 @@ def restore_worker(sha, operation, store):
         db, dbinfo = service("db")
         size = int(query(db, "select pg_database_size(current_database())"))
         budget = restore_budget(available, disk, max(1, (size + 1048575) // 1048576))
+        # Directory, dump, checksum, two private logs and a receipt replacement.
+        require(os.statvfs(LEDGER).f_favail >= 6, "INODE_RESERVE")
         image = dbinfo["Image"]
         env = json.loads(
             command(["docker", "image", "inspect", "--format", "{{json .Config.Env}}", image])
@@ -762,6 +764,8 @@ def restore_worker(sha, operation, store):
         stage = "isolation"
         available, disk = resources()
         restore_budget(available, disk, max(1, (size + 1048575) // 1048576))
+        # Keep the restore log and atomic receipt possible after writing the dump.
+        require(os.statvfs(LEDGER).f_favail >= 2, "INODE_RESERVE")
         exists = subprocess.run(
             ["docker", "container", "inspect", name],
             stdout=subprocess.DEVNULL,

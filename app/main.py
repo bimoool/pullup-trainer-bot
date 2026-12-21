@@ -13,6 +13,7 @@ from app.bot.handlers import router
 from app.bot.middlewares import DbSessionMiddleware
 from app.config import settings
 from app.workers.robokassa_sync import register as register_robokassa_sync
+from app.workers.sales import register as register_sales
 from app.workers.sheets_sync import register as register_sheets_sync
 from app.workers.training_reminder import register as register_training_reminder
 from app.workers.weekly_digest import register as register_weekly_digest
@@ -27,6 +28,7 @@ BOT_COMMANDS = [
     BotCommand(command="start", description="Начать / вернуться в начало"),
     BotCommand(command="cancel", description="Отменить текущий шаг"),
     BotCommand(command="help", description="Помощь"),
+    BotCommand(command="paysupport", description="Помощь с оплатой"),
 ]
 
 MINI_APP_MENU_BUTTON_TEXT = "Личный кабинет"
@@ -71,6 +73,8 @@ def build_scheduler(bot: Bot, dispatcher: Dispatcher) -> AsyncIOScheduler:
     register_weekly_digest(scheduler, bot, dispatcher)
     register_sheets_sync(scheduler)
     register_training_reminder(scheduler, bot)
+    if settings.paid_course_enabled:
+        register_sales(scheduler, bot)
     return scheduler
 
 
@@ -79,8 +83,11 @@ async def run_polling() -> None:
     dispatcher = build_dispatcher()
     scheduler = build_scheduler(bot, dispatcher)
 
-    await bot.delete_webhook(drop_pending_updates=True)
-    await bot.set_my_commands(BOT_COMMANDS)
+    await bot.delete_webhook(drop_pending_updates=False)
+    commands = BOT_COMMANDS.copy()
+    if settings.paid_course_enabled:
+        commands.append(BotCommand(command="offers", description="Оплата, гранты и напоминания"))
+    await bot.set_my_commands(commands)
     await configure_menu_button(bot)
     scheduler.start()
     try:

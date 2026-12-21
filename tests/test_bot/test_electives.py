@@ -21,6 +21,7 @@ from app.db.repositories.workouts import WorkoutRepository
 from app.domain.constants import EquipmentType
 from app.domain.electives import ElectiveType
 from app.domain.session import BlockLog
+from app.services.program_access import ProgramAccessService
 from tests.test_bot.conftest import make_callback_update as _callback_update
 
 
@@ -47,6 +48,31 @@ async def _make_history(session, user: User, *, equipment_type=EquipmentType.WEI
         block_a_equipment_type=equipment_type, block_a_equipment_value=equipment_value,
         block_b_equipment_type=equipment_type, block_b_equipment_value=equipment_value,
     )
+
+
+async def test_stale_form_checks_program_access_again_on_submit(session, user, bot, dispatcher, monkeypatch):
+    await _make_history(session, user)
+    for data in ("electives_start", "elective:volume_target"):
+        await dispatcher.feed_update(bot, _callback_update(telegram_id=user.telegram_id, data=data), session=session)
+    monkeypatch.setattr(ProgramAccessService, "legacy_pullup_cascade_allowed", staticmethod(lambda user, *, now: False))
+    await dispatcher.feed_update(bot, _message_update(telegram_id=user.telegram_id, text="30"), session=session)
+    assert not await ElectiveWorkoutRepository(session).list_for_user(user.id)
+    fsm = dispatcher.fsm.get_context(bot=bot, chat_id=user.telegram_id, user_id=user.telegram_id)
+    assert await fsm.get_state() is None
+
+
+async def test_stale_form_respects_limit_after_two_web_submissions(session, user, bot, dispatcher):
+    from tests.test_web.test_elective import _post_elective_submit
+
+    await _make_history(session, user)
+    for data in ("electives_start", "elective:volume_target"):
+        await dispatcher.feed_update(bot, _callback_update(telegram_id=user.telegram_id, data=data), session=session)
+    for kind in ("three_minutes", "w_ladder"):
+        payload = {"elective_type": kind, "total_reps": 5, "reps_sequence": [3, 2]}
+        assert (await _post_elective_submit(user.telegram_id, session, payload))["status"] == "ok"
+    await dispatcher.feed_update(bot, _message_update(telegram_id=user.telegram_id, text="30"), session=session)
+    assert len(await ElectiveWorkoutRepository(session).list_for_user(user.id)) == 2
+    assert bot.session.sent_methods[-1].text == texts.ELECTIVE_LIMIT_REACHED_TOAST
 
 
 async def test_menu_without_any_workout_shows_toast_not_picker(session, user: User, bot: Bot, dispatcher: Dispatcher):

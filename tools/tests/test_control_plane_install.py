@@ -87,15 +87,38 @@ class InstallTests(unittest.TestCase):
         candidate["deploy-production-guarded-run.sh"] = production
         return binary, ledger, candidate, represented_hashes
 
+    def bootstrap_profile(self, path):
+        # The installed bootstrap profile is immutable. A future release runner
+        # cannot substitute for its reviewed source, even on a shallow checkout.
+        name = "deploy-production-guarded-run.sh"
+        expected = "e0773bd7d23020add0fb84f970a9fa887c9d458b5ba5d0940c04fb906a7821ee"
+        self.assertEqual(i.CURRENT[name], expected)
+        source = subprocess.run(
+            ["git", "cat-file", "blob", "6b2b2abd8ee74c045efc338ddee75fa8b9d82ab6"],
+            cwd=ROOT, capture_output=True, check=False,
+        )
+        if source.returncode == 0:
+            self.assertEqual(c.digest(source.stdout), expected)
+            return self.known_profile(path, source.stdout)
+        # A shallow CI checkout has no historical blob. Represent only the
+        # recorded installed baseline, just like the other installed files.
+        self.assertEqual(
+            subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"], cwd=ROOT),
+            b"true\n",
+        )
+        baseline = b"#!/bin/bash\n# synthetic installed e077 profile\nexit 1\n"
+        binary, ledger, candidate, represented = self.known_profile(path, baseline)
+        represented[baseline] = expected
+        return binary, ledger, candidate, represented
+
     def test_default_post_newlive_profile_accepts_only_reviewed_e077_source(self):
         from unittest.mock import patch
 
-        expected = "e0773bd7d23020add0fb84f970a9fa887c9d458b5ba5d0940c04fb906a7821ee"
-        production = (ROOT / "deploy/deploy-production-guarded-run.sh").read_bytes()
-        self.assertEqual(c.digest(production), expected)
+        expected = i.CURRENT["deploy-production-guarded-run.sh"]
         actual_digest = c.digest
         with tempfile.TemporaryDirectory() as directory:
-            binary, ledger, candidate, represented = self.known_profile(Path(directory), production)
+            binary, ledger, candidate, represented = self.bootstrap_profile(Path(directory))
+            production = candidate["deploy-production-guarded-run.sh"]
             before = ((binary / "deploy-production-guarded-run.sh").stat().st_ino, production)
             with patch.object(
                 c, "digest", side_effect=lambda value: represented.get(value, actual_digest(value))
@@ -146,20 +169,28 @@ class InstallTests(unittest.TestCase):
                 ):
                     install(binary, ledger, candidate, None)
                 self.assertFalse((binary / "control-plane").exists())
-        with tempfile.TemporaryDirectory() as directory:
-            production = (ROOT / "deploy/deploy-production-guarded-run.sh").read_bytes()
-            binary, ledger, candidate, represented = self.known_profile(Path(directory), production)
-            candidate["deploy-production-guarded-run.sh"] = b"#!/bin/bash\nexit 9\n"
-            with (
-                patch.object(
-                    c,
-                    "digest",
-                    side_effect=lambda value: represented.get(value, actual_digest(value)),
-                ),
-                self.assertRaisesRegex(c.Refused, "BOOTSTRAP_RUNNER_CHANGED"),
-            ):
-                install(binary, ledger, candidate, None)
-            self.assertFalse((binary / "control-plane").exists())
+        current = (ROOT / "deploy/deploy-production-guarded-run.sh").read_bytes()
+        self.assertNotEqual(c.digest(current), i.CURRENT["deploy-production-guarded-run.sh"])
+        for alternative in (b"#!/bin/bash\nexit 9\n", current):
+            with tempfile.TemporaryDirectory() as directory:
+                self.assert_bootstrap_refuses_changed_runner(Path(directory), alternative)
+
+    def assert_bootstrap_refuses_changed_runner(self, directory, alternative):
+        from unittest.mock import patch
+
+        actual_digest = c.digest
+        binary, ledger, candidate, represented = self.bootstrap_profile(directory)
+        candidate["deploy-production-guarded-run.sh"] = alternative
+        with (
+            patch.object(
+                c,
+                "digest",
+                side_effect=lambda value: represented.get(value, actual_digest(value)),
+            ),
+            self.assertRaisesRegex(c.Refused, "BOOTSTRAP_RUNNER_CHANGED"),
+        ):
+            install(binary, ledger, candidate, None)
+        self.assertFalse((binary / "control-plane").exists())
 
     def test_known_legacy_rollback_is_only_bootstrap_baseline_not_active_artifact(self):
         with tempfile.TemporaryDirectory() as directory:

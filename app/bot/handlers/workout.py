@@ -1,10 +1,17 @@
 import math
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    WebAppInfo,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import texts
@@ -33,7 +40,7 @@ from app.bot.keyboards import (
 from app.bot.parsing import ParseError, parse_reps
 from app.bot.states import RetestStates, WorkoutStates
 from app.config import settings
-from app.db.models import Block, BlockType, WorkoutSetStatus
+from app.db.models import Block, BlockType, User, WorkoutSetStatus
 from app.db.repositories.baselines import BaselineRepository
 from app.db.repositories.elective_workouts import ElectiveWorkoutRepository
 from app.db.repositories.equipment_items import EquipmentItemRepository
@@ -67,6 +74,7 @@ from app.domain.progression import (
 from app.domain.reports import set_close_summary
 from app.domain.rules import TrainingReadiness, check_training_readiness
 from app.domain.session import BlockLog
+from app.services.course_continuity import has_active_v56_plan
 from app.services.plan_spacing import MainSpacingService, gap_readiness
 from app.services.program_access import ProgramAccessService
 from app.services.subscription import SubscriptionService
@@ -76,13 +84,29 @@ from app.services.workout_log import WorkoutLogService, ensure_active_workout_se
 router = Router()
 
 
+async def _course_user(callback: CallbackQuery, session: AsyncSession, *, refresh: bool = False) -> User | None:
+    user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None:
+        await callback.answer("Сначала нажмите /start.", show_alert=True)
+        return None
+    now = datetime.now(UTC)
+    if refresh:
+        user = await SubscriptionService(session).refresh_status(user.id, now=now)
+    if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=now):
+        await send_paywall(callback.message, user, session)
+        await callback.answer()
+        return None
+    return user
+
+
 @router.callback_query(F.data == "end_cycle_prompt")
 async def handle_end_cycle_prompt(callback: CallbackQuery, session: AsyncSession) -> None:
     """Добровольное завершение цикла раньше 12 тренировок — доступно из
     «Профиль» в любой момент. Ничего не меняем здесь, только предупреждаем;
     реальное действие — только после явного подтверждения ниже."""
-    users = UserRepository(session)
-    user = await users.get_by_telegram_id(callback.from_user.id)
+    user = await _course_user(callback, session)
+    if user is None:
+        return
 
     active_set = await WorkoutSetRepository(session).get_active_for_user(user.id)
     if active_set is None:
@@ -112,8 +136,9 @@ async def handle_end_cycle_confirm(callback: CallbackQuery, state: FSMContext, s
     цикла через workout_set_id закрытого сета; История/Прогресс/Отчёты
     продолжают показывать полную непрерывную историю пользователя, как и
     раньше — это не отдельные "циклы" для них, а один и тот же трекинг."""
-    users = UserRepository(session)
-    user = await users.get_by_telegram_id(callback.from_user.id)
+    user = await _course_user(callback, session)
+    if user is None:
+        return
 
     workout_sets = WorkoutSetRepository(session)
     active_set = await workout_sets.get_active_for_user(user.id)
@@ -130,16 +155,34 @@ async def handle_end_cycle_confirm(callback: CallbackQuery, state: FSMContext, s
     await callback.answer()
 
 
+async def _open_existing_plan(callback: CallbackQuery) -> None:
+    keyboard = None
+    if settings.mini_app_url and callback.message.chat.type == "private":
+        url = urlsplit(settings.mini_app_url)
+        query = [(key, value) for key, value in parse_qsl(url.query, keep_blank_values=True) if key != "tab"]
+        query.append(("tab", "plans"))
+        link = WebAppInfo(url=url._replace(query=urlencode(query)).geturl())
+        button = InlineKeyboardButton(text="Продолжить в «Планах»", web_app=link)
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[button]])
+    await callback.message.answer(texts.CONTINUE_IN_PLAN, reply_markup=keyboard)
+    await callback.answer()
+
+
 @router.callback_query(F.data == "show_plan")
 async def handle_show_plan(callback: CallbackQuery, session: AsyncSession) -> None:
     """Посмотреть текущий план, не начиная тренировку. Снаряд показывается
     сразу (Часть 10, пакет #2, п.9) — это уже закреплённый за пользователем
     снаряд с прошлой тренировки, не новый выбор, человек может заранее
     подготовить инвентарь."""
-    users = UserRepository(session)
-    user = await users.get_by_telegram_id(callback.from_user.id)
+    user = await _course_user(callback, session)
+    if user is None:
+        return
 
     workouts = WorkoutRepository(session)
+    history = await workouts.list_for_user(user.id)
+    if not history and await has_active_v56_plan(session, user.id):
+        await _open_existing_plan(callback)
+        return
     is_admin = settings.is_admin(callback.from_user.id)
     target_a_state, target_b_state = await workouts.resolve_next_targets(
         user.id, bypass_transition_wait=is_admin,
@@ -150,7 +193,7 @@ async def handle_show_plan(callback: CallbackQuery, session: AsyncSession) -> No
     equipment_b, equipment_value_b = target_b_state.equipment_type, target_b_state.equipment_value
     plan_text = texts.CURRENT_PLAN
 
-    if not await workouts.list_for_user(user.id):
+    if not history:
         # Ещё ни разу не тренировавшемуся пользователю resolve_next_targets
         # отдаёт голый плейсхолдер (VOLUME_BLOCK.base_target, снаряд —
         # BAND флэтом, см. _resolve_next_state) — это НЕ рекомендация,
@@ -234,17 +277,11 @@ async def resolve_rest_day_notice(
 
 @router.callback_query(F.data == "start_workout")
 async def handle_start_workout(callback: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
-    users = UserRepository(session)
-    user = await users.get_by_telegram_id(callback.from_user.id)
+    user = await _course_user(callback, session, refresh=True)
+    if user is None:
+        return
     now = datetime.now(UTC)
     is_admin = settings.is_admin(callback.from_user.id)
-
-    # Legacy-каскад = программа «Подтягивания» — бесплатна навсегда (правило 2026-10-07, ProgramAccessService).
-    user = await SubscriptionService(session).refresh_status(user.id, now=now)
-    if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=now):
-        await send_paywall(callback.message, user)
-        await callback.answer()
-        return
 
     workouts = WorkoutRepository(session)
     history = await workouts.list_for_user(user.id)
@@ -258,6 +295,9 @@ async def handle_start_workout(callback: CallbackQuery, state: FSMContext, sessi
             await callback.message.answer(message_text, reply_markup=keyboard)
             await callback.answer()
             return
+    if not history and await has_active_v56_plan(session, user.id):
+        await _open_existing_plan(callback)
+        return
     if history:
         user_for_gap = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
         readiness = (
@@ -403,6 +443,12 @@ async def handle_retest_baseline(message: Message, state: FSMContext, session: A
 
     users = UserRepository(session)
     user = await users.get_by_telegram_id(message.from_user.id)
+
+    if user is None or not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=datetime.now(UTC)):
+        await state.clear()
+        if user is not None:
+            await send_paywall(message, user, session)
+        return
 
     await BaselineRepository(session).create(user_id=user.id, performed_at=datetime.now(UTC), reps=reps)
 
@@ -686,7 +732,7 @@ async def handle_block_b_anomaly_reenter(callback: CallbackQuery, state: FSMCont
     await callback.answer()
 
 
-@router.callback_query(F.data == "wk_back:block_a")
+@router.callback_query(WorkoutStates.waiting_for_block_b, F.data == "wk_back:block_a")
 async def handle_back_to_block_a(callback: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
     await callback.message.edit_reply_markup(reply_markup=None)
@@ -697,7 +743,7 @@ async def handle_back_to_block_a(callback: CallbackQuery, state: FSMContext) -> 
     await callback.answer()
 
 
-@router.callback_query(F.data == "wk_back:block_b")
+@router.callback_query(WorkoutStates.waiting_for_comment, F.data == "wk_back:block_b")
 async def handle_back_to_block_b(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.message.edit_reply_markup(reply_markup=None)
     await _send_block_b_prompt(callback.message, state)

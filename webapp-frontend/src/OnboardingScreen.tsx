@@ -20,6 +20,8 @@ type Props = {
    * /api/onboarding/baseline сам заводит User, если строки ещё нет) —
    * различать эти два случая тут незачем, оба начинают с замера. */
   startStep: OnboardingStep;
+  paidCourse?: boolean;
+  activationDeadline?: string | null;
   onComplete: () => void;
 };
 
@@ -68,7 +70,7 @@ function BaselineQualification({ reps }: { reps: number }) {
  * конце (не по шагам — см. обоснование в комментарии к issue: анкета
  * дешёвая форма без побочных эффектов до сабмита, в отличие от целой
  * тренировки, которая персистится по шагам, issue #61). */
-export function OnboardingScreen({ initDataRaw, startStep, onComplete }: Props) {
+export function OnboardingScreen({ initDataRaw, startStep, paidCourse, activationDeadline, onComplete }: Props) {
   const [state, setState] = useState<ScreenState>(
     startStep === "questionnaire" ? { phase: "questionnaire", step: 0 } : { phase: "baseline_input" },
   );
@@ -180,6 +182,17 @@ export function OnboardingScreen({ initDataRaw, startStep, onComplete }: Props) 
     return (
       <div>
         <p className="plan-title">Замер</p>
+        {paidCourse && !activationDeadline && (
+          <p className="profile-card">Отсчёт уже начался. Сделай замер, чтобы перейти к тренировкам.</p>
+        )}
+        {activationDeadline && (
+          <p className="profile-card">
+            У тебя есть время до {new Date(activationDeadline).toLocaleString("ru-RU", {
+              dateStyle: "long", timeStyle: "short",
+            })} по времени устройства. После подтверждения замера начнутся 30 дней тренировок.
+            Если отложишь замер дольше, отсчёт начнётся автоматически.
+          </p>
+        )}
         <p className="screen-message">{BASELINE_GUIDE}</p>
         <Section className="block-section">
           <LabeledInput

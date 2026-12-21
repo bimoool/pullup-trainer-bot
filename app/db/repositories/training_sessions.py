@@ -3,20 +3,24 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import ColumnElement, and_, delete, distinct, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, delete, distinct, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.models import Workout, WorkoutStatus
 from app.db.models_program import (
     Exercise,
     ExerciseCategory,
     PlanItem,
+    Program,
+    ProgramInclusion,
     SessionBlock,
     SessionPhase,
     SessionPlanItem,
     SessionStatus,
     SetLog,
     SetTarget,
+    TrainingPlan,
     TrainingSession,
 )
 from app.domain.constants import ExerciseType
@@ -993,16 +997,36 @@ class TrainingSessionRepository:
         сессии не скрывает."""
         return and_(TrainingSession.status == SessionStatus.COMPLETED, cls.not_superseded())
 
+    @staticmethod
+    def _superseded_ids(user_id: int, origin: SessionOrigin) -> Select:
+        return select(TrainingSession.legacy_id).where(
+            TrainingSession.user_id == user_id, TrainingSession.origin == origin.value,
+            TrainingSession.legacy_id.is_not(None), TrainingSession.superseded_at.is_not(None),
+        )
+
     async def superseded_legacy_ids(self, user_id: int, origin: SessionOrigin) -> set[int]:
         """legacy_id строк старой схемы, чья нативная копия замещена — их legacy-карточка в Журнале не
         показывается (копия не входит в canonical_sessions, A6)."""
-        result = await self._session.execute(
-            select(TrainingSession.legacy_id).where(
-                TrainingSession.user_id == user_id, TrainingSession.origin == origin.value,
-                TrainingSession.legacy_id.is_not(None), TrainingSession.superseded_at.is_not(None),
-            ),
+        return set(await self._session.scalars(self._superseded_ids(user_id, origin)))
+
+    async def dashboard_workout_times(self, user_id: int) -> list[datetime]:
+        """One snapshot of completed legacy workouts and native MAIN sessions.
+
+        Keep both real sessions at equal timestamps. A legacy copy is never a
+        second workout, even before its legacy_id has been populated.
+        """
+        legacy = select(Workout.performed_at).where(
+            Workout.user_id == user_id,
+            Workout.status == WorkoutStatus.COMPLETED,
+            Workout.id.not_in(self._superseded_ids(user_id, SessionOrigin.LEGACY_BACKFILL)),
         )
-        return set(result.scalars().all())
+        native = select(TrainingSession.performed_at).where(
+            TrainingSession.user_id == user_id,
+            self.main_session_predicate(),
+            self.is_not_legacy_card(),
+            TrainingSession.origin.is_distinct_from(SessionOrigin.LEGACY_ELECTIVE.value),
+        )
+        return list(await self._session.scalars(legacy.union_all(native)))
 
     @staticmethod
     def is_not_legacy_card() -> ColumnElement[bool]:
@@ -1273,6 +1297,25 @@ class TrainingSessionRepository:
             TrainingSession.superseded_at.is_(None),
             or_(credited_main, and_(role_block_with_log, ~manual_record)),
         )
+
+    async def latest_pullup_progression(self, user_id: int) -> tuple[datetime, dict] | None:
+        """Прогрессия именно того курса, где прошла последняя основная тренировка подтягиваний."""
+        result = await self._session.execute(
+            select(TrainingSession.performed_at, ProgramInclusion.progression_state)
+            .select_from(TrainingSession)
+            .join(ProgramInclusion, ProgramInclusion.id == TrainingSession.program_inclusion_id)
+            .join(TrainingPlan, TrainingPlan.id == ProgramInclusion.training_plan_id)
+            .join(Program, Program.id == ProgramInclusion.program_id)
+            .where(
+                TrainingSession.user_id == user_id, TrainingPlan.user_id == user_id,
+                Program.category == "pull_ups", self.main_session_predicate(),
+                TrainingSession.origin.is_distinct_from(SessionOrigin.LEGACY_BACKFILL.value),
+            )
+            .order_by(TrainingSession.performed_at.desc(), TrainingSession.id.desc())
+            .limit(1),
+        )
+        row = result.first()
+        return (row[0], row[1] or {}) if row else None
 
     async def latest_main_session_at(self, user_id: int, *, through: datetime | None = None) -> datetime | None:
         query = select(func.max(TrainingSession.performed_at)).where(

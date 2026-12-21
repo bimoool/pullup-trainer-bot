@@ -5,8 +5,12 @@ import { fetchSubscription, paySubscription, type SubscriptionResponse } from ".
 import { openExternalLink } from "./telegramLinks";
 import { useBackButton } from "./useBackButton";
 import { Icon } from "./Icon";
+import { CourseOffer } from "./CourseOffer";
 
-type Props = { initDataRaw: string; onBack: () => void };
+type Props = { initDataRaw: string } & (
+  | { onBack: () => void; onAccess?: never }
+  | { onAccess: () => void; onBack?: never }
+);
 
 type ScreenState =
   | { phase: "loading" }
@@ -18,19 +22,12 @@ export const OFERTA_URL = "/api/oferta.pdf";
 // openExternalLink вынесен в telegramLinks.ts (его же использует экспорт CSV, #224).
 export { openExternalLink };
 
-/** "Подписка" Mini App (issue #57, п.1) — раньше этот раздел был частью
- * вкладки "Профиль" (issue #53, волна 2), но там он оказался слишком
- * заметным сразу при открытии — вынесен в свой экран, на "Профиль"
- * остаётся только краткая строка статуса (см. ProfileScreen.tsx).
- *
- * Больше не отдельный пункт нижнего меню (issue #74, волна 4 — меню
- * разрослось до 6 пунктов, названия переставали помещаться): открывается
- * только кнопкой "⭐ Подробнее о подписке" с "Профиля", поэтому теперь
- * нужна явная кнопка "Назад" — без пункта меню на этот экран больше не
- * возвращает переключение вкладок. */
-export function SubscriptionScreen({ initDataRaw, onBack }: Props) {
+/** onBack возвращает в профиль или закрывает платёжный экран.
+ * При первом входе onAccess заново проверяет шаг регистрации на сервере. */
+export function SubscriptionScreen({ initDataRaw, onBack, onAccess }: Props) {
   // Telegram BackButton вместо/вместе с «← Назад» (#224): тот же обработчик, что у видимой кнопки.
-  useBackButton(onBack, [onBack]);
+  useBackButton(() => onBack?.(), [onBack], !!onBack);
+  const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<ScreenState>({ phase: "loading" });
   const [paying, setPaying] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
@@ -53,7 +50,7 @@ export function SubscriptionScreen({ initDataRaw, onBack }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [initDataRaw]);
+  }, [initDataRaw, attempt]);
 
   async function handlePay() {
     setPayError(null);
@@ -71,9 +68,7 @@ export function SubscriptionScreen({ initDataRaw, onBack }: Props) {
   if (state.phase === "loading") {
     return (
       <div>
-        <Button mode="outline" size="s" onClick={onBack}>
-          ← Профиль
-        </Button>
+        {onBack && <Button mode="outline" size="s" onClick={onBack}>← Профиль</Button>}
         <p className="screen-message">Загружаю подписку…</p>
       </div>
     );
@@ -81,15 +76,56 @@ export function SubscriptionScreen({ initDataRaw, onBack }: Props) {
   if (state.phase === "error") {
     return (
       <div>
-        <Button mode="outline" size="s" onClick={onBack}>
-          ← Профиль
-        </Button>
+        {onBack && <Button mode="outline" size="s" onClick={onBack}>← Профиль</Button>}
         <p className="screen-message">Не удалось загрузить подписку: {state.message}</p>
+        <button type="button" className="vs-secondary" onClick={() => {
+          setState({ phase: "loading" });
+          setAttempt((value) => value + 1);
+        }}>Повторить</button>
       </div>
     );
   }
 
   const { subscription } = state;
+  if (subscription.retained_access) {
+    return (
+      <main>
+        {onBack && <Button mode="outline" size="s" onClick={onBack}>← Профиль</Button>}
+        <h1 className="plan-title">Бесплатный доступ</h1>
+        <div className="profile-card">
+          <p>Спасибо, что тренируешься с Турникмэном. За тобой сохранён полный доступ без ограничения срока.</p>
+          <p>Продлевать его не нужно. Если раньше оформлял автопродление, проверь его в Telegram.</p>
+        </div>
+      </main>
+    );
+  }
+  if (subscription.paid_course) {
+    return (
+      <div>
+        {onBack && <Button mode="outline" size="s" onClick={onBack}>← Профиль</Button>}
+        <CourseOffer
+          initDataRaw={initDataRaw}
+          initial={subscription}
+          onAccess={onAccess}
+        />
+      </div>
+    );
+  }
+  if (onAccess) {
+    return <button type="button" className="vs-secondary" onClick={onAccess}>Обновить доступ</button>;
+  }
+  if (subscription.price_rub === null) {
+    return (
+      <main>
+        <Button mode="outline" size="s" onClick={onBack}>← Профиль</Button>
+        <h1 className="plan-title">Подписка</h1>
+        <div className="profile-card">
+          <p>{subscription.status_label ?? "Статус подписки недоступен."}</p>
+          <p>{subscription.pricing_text_html}</p>
+        </div>
+      </main>
+    );
+  }
   return (
     <div>
       <Button mode="outline" size="s" onClick={onBack}>

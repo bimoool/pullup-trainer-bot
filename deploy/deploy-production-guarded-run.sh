@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # PRODUCTION guarded deploy (MVP-1: legacy e7c2a4f9d1b3 -> b5d8e1f3a6c9 + полный legacy-сохраняющий backfill).
+# Для курса задаются PROD_EXPECTED_FROM_REV=b5d8e1f3a6c9 и PROD_EXPECTED_TO_REV=df7a9c5b3201.
+# На этом пути backfill только проверяется. Магазин должен быть отключён до и после обновления.
+# Запуск продаж, перенос прав и восстановление заказов в сценарий не входят.
 # Порядок, решения и что не проверено — docs/PRODUCTION_RUNBOOK.md. Не заменяет deploy.yml / deploy/deploy-run.sh
 # (их для этого релиза НЕ использовать) и не вызывается ни одним workflow: запускает владелец вручную по SSH (root, tmux).
 #
@@ -31,7 +34,8 @@
 #
 # Fail-safe: ошибка/сигнал ДО остановки писателей => checkout и теги :latest возвращаются к прежним, прод работает как
 # работал. ПОСЛЕ остановки => app/web остаются ОСТАНОВЛЕННЫМИ (даже если уже были запущены), печатается точная команда
-# отката (R1 — если backfill не начинался и alembic не менялся; иначе R3). SIGKILL перехватить нельзя (runbook §6).
+# отката для старого релиза. Для курса восстановление требует отдельной сверки заказов и прав.
+# SIGKILL перехватить нельзя (runbook §6).
 #
 # Параметры (окружение; значения по умолчанию — из репозитория, источники в runbook §1). Неизвестное не угадывается:
 # несовпадение с тем, что показывает compose-проект, — отказ.
@@ -115,6 +119,22 @@ log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 fail() { FAIL_RC="${FAIL_RC:-$1}"; FAIL_REASON="${FAIL_REASON:-$2}"; }   # первая причина побеждает
 die() { fail 1 "$*"; exit "$FAIL_RC"; }   # причина печатается очисткой (on_exit) — ПОСЛЕ остановки сервисов
 phase() { PHASE="$1"; PHASE_NAME="$2"; log "== [$1/11] $2"; }
+# Installed outside the checkout. The optional profile can hide shop from compose
+# ps, including during a checkout switch. Never implicitly start or stop sales.
+require_shop_offline() {
+  local ids cid status policy
+  ids="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=shop)" \
+    || die "cannot establish shop state"
+  while IFS= read -r cid; do
+    [ -n "$cid" ] || continue
+    [[ "$cid" =~ ^[0-9a-f]{12,64}$ ]] || die "invalid shop inventory"
+    status="$(docker inspect -f '{{.State.Status}}' "$cid")" || die "cannot inspect shop state"
+    [ "$status" = exited ] || die "shop writer not safely stopped"
+    policy="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$cid")" || die "cannot establish shop restart policy"
+    case "$policy" in no|unless-stopped) ;; *) die "unsafe shop restart policy" ;; esac
+  done <<< "$ids"
+}
+
 dc() { docker compose -p "$PROJECT" "$@"; }
 dbq() { docker exec -i "$DBC" sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1'  <<<"$1"; }
 dbqf() { docker exec -i "$DBC" sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1' < "$1"; }
@@ -288,6 +308,10 @@ COMPAT_DIAGNOSTIC_PY
 
 rollback_hint() {
   [ -n "$MANIFEST" ] || return 0
+  if [ "$EXPECTED_TO_REV" = df7a9c5b3201 ]; then
+    echo "paid course release: reconcile orders, access and shop state before separate guarded recovery; do not downgrade"
+    return 0
+  fi
   local run_id; run_id="$(sed -n 's/^run_id=//p' "$MANIFEST" 2>/dev/null | head -n1)"
   if [ "$BACKFILL_STARTED" = 1 ] || { [ "$MIGRATION_STARTED" = 1 ] && [ "$(dbq "select version_num from alembic_version" 2>/dev/null || echo unknown)" != "$PREV_REV" ]; }; then
     echo "rollback (data changed: R1 is NOT valid; R3 restores the pre-deploy dump — data written after the dump is lost, see runbook §7):"
@@ -613,7 +637,23 @@ leftover="$(docker ps -aq --filter "label=guarded.run" 2>/dev/null || true)"
 if pgrep -f 'deploy-run\.sh' >/dev/null 2>&1; then die "the plain production deploy (deploy-run.sh) is running"; fi
 if pgrep -f 'deploy-staging(-guarded)?-run\.sh' >/dev/null 2>&1; then die "a staging deploy is running (shared 1 GB VPS)"; fi
 
-if [ "$PREV_REV" = "$EXPECTED_TO_REV" ]; then
+# Pin the entire reviewed migrations tree (including env.py) without importing
+# candidate code. The only path that may run legacy writes is the old v1 upgrade.
+MIGRATIONS_TREE="$(git rev-parse --verify "${SHA}:app/db/migrations")" || die "migration tree unavailable"
+VERIFY_EXISTING=1
+case "$MIGRATIONS_TREE:$PREV_REV:$EXPECTED_TO_REV" in
+  0a9fc27e3ff7af6736a8d53ba94935faa8fb3b62:e7c2a4f9d1b3:b5d8e1f3a6c9) VERIFY_EXISTING=0 ;;
+  0a9fc27e3ff7af6736a8d53ba94935faa8fb3b62:b5d8e1f3a6c9:b5d8e1f3a6c9) ;;
+  4fd2b0cca8ba12536a7c03d7d011f64c7a431b52:b5d8e1f3a6c9:df7a9c5b3201) ;;
+  4fd2b0cca8ba12536a7c03d7d011f64c7a431b52:df7a9c5b3201:df7a9c5b3201) ;;
+  *) die "migration tree or revision pair not approved for guarded deploy" ;;
+esac
+if [ "$PREV_REV:$EXPECTED_TO_REV" = b5d8e1f3a6c9:df7a9c5b3201 ]; then
+  COURSE_POSTCHECK="$(git show "$SHA:deploy/course-upgrade-postcheck.sql")" || die "course postcheck unavailable"
+  [ "$(printf '%s\n' "$COURSE_POSTCHECK" | sha256sum | cut -d' ' -f1)" = "2c0b3ce1b3a9cb39b69fd4fa618f5cda5bbd1922042ea594267c0539cea70f72" ] || die "course postcheck changed"
+fi
+require_shop_offline
+if [ "$VERIFY_EXISTING" = 1 ]; then
   require_candidate_planless_zero || die "candidate planless compatibility is blocked or unavailable (before build/stop)"
 fi
 
@@ -677,10 +717,9 @@ for svc in app web; do
 done
 log "build took $((SECONDS - t0))s"
 
-# Same-head deployments must not apply migration work. Verify the
-# runtime and historical contract using the candidate BEFORE downtime; this does not
+# Existing v2 history and calendars must never be materialized by this release.
+# Verify the runtime and historical contract using the candidate BEFORE downtime. This does not
 # materialize the calendar. Unsafe history refuses release rather than selecting a repair.
-VERIFY_EXISTING=0
 verify_existing() {
   local label="$1"
   dcrun app python scripts/backfill_multi_program.py --verify-compatible > "$WORK/verify_$label.txt" 2> "$WORK/verify_$label.err" || { safe_compatibility_diagnostic current "$label"; die "verify-compatible failed ($label); see $WORK/verify_$label.err and .txt"; }
@@ -710,10 +749,11 @@ print(" ".join(str(c[k]) for k in keys))
     cmp -s "$WORK/verify_counts_before-stop.txt" "$WORK/verify_counts_$label.txt" || die "same-head runtime classification changed ($label); refusing mutating backfill"
   fi
 }
-if [ "$PREV_REV" = "$EXPECTED_TO_REV" ]; then
+if [ "$VERIFY_EXISTING" = 1 ]; then
+  dcrun app alembic heads > "$WORK/built-heads.txt" || die "cannot verify built Alembic head before stop"
+  [ "$(cat "$WORK/built-heads.txt")" = "$EXPECTED_TO_REV (head)" ] || die "unexpected built Alembic heads before stop"
   verify_existing before-stop
   read -r COMPAT_ONB COMPAT_WITH_PLAN COMPAT_EMPTY COMPAT_OTHER_PLAN COMPAT_PLANS COMPAT_BLOCKED COMPAT_USERS COMPAT_OTHER_EMPTY < "$WORK/verify_counts_before-stop.txt"
-  VERIFY_EXISTING=1
   log "existing runtime compatibility verified read-only before stopping writers"
 fi
 
@@ -747,9 +787,13 @@ log "pre-stop backup OK: $PRESTOP_FILE ($(du -h "$PRESTOP_FILE" | cut -f1), $BK_
 
 # ------------------------------------------------------------------------------------------------ 4 stop writers
 phase 4 "stop writers (app = bot + workers, web = Mini App); db and redis stay up — DOWNTIME STARTS"
+require_shop_offline
+BEFORE_STOP_REV="$(dbq "select version_num from alembic_version")" || die "cannot read alembic revision before stop"
+[ "$BEFORE_STOP_REV" = "$PREV_REV" ] || die "alembic revision changed before stop"
 WRITERS_STOPPED=1
 mf writers_stopped_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 dc stop app web
+require_shop_offline
 conns="$(dbq "select count(*) from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid()")"
 [ "$conns" = "0" ] || die "$conns other connection(s) to the database remain after stopping app/web"
 W1="$(dbq "select coalesce(sum(n_tup_ins+n_tup_upd+n_tup_del),0) from pg_stat_user_tables")"
@@ -785,6 +829,7 @@ same_legacy() { # <label>: каждая ДО-таблица (число стро
 }
 
 # ------------------------------------------------------------------------------------------------ 6 migration
+require_shop_offline
 phase 6 "alembic upgrade head (single transaction)"
 dcrun app alembic heads > "$WORK/heads.txt" || die "alembic heads failed"
 HEADS="$(grep -E '\(head\)' "$WORK/heads.txt" | awk '{print $1}')"
@@ -806,6 +851,10 @@ log "alembic_version = $HEADS"
 
 # ------------------------------------------------------------------------------------------------ 7 data check after migration
 phase 7 "data check after migration: no pre-existing row changed"
+if [ "$PREV_REV:$EXPECTED_TO_REV" = b5d8e1f3a6c9:df7a9c5b3201 ]; then
+  COURSE_RESULT="$(dbq "$COURSE_POSTCHECK")" || die "course postcheck unavailable"
+  [ "$COURSE_RESULT" = t ] || die "course upgrade changed rights, orders, grants or consent"
+fi
 same_legacy after-migration
 dbqf "$WORK/tgt/gen_hash_queries.sql" > "$WORK/hq_all.sql"      # теперь — все таблицы, включая новые (v2)
 [ -s "$WORK/hq_all.sql" ] || die "generated hash queries (all tables) are empty"
@@ -813,7 +862,7 @@ hash_all() { dbqf "$WORK/hq_all.sql" > "$WORK/hq_all_$1.txt"; }
 hash_all migration
 
 # ------------------------------------------------------------------------------------------------ 8 backfill
-phase 8 "full legacy-preserving backfill (dry-run -> apply -> re-apply), BEFORE the new code starts"
+phase 8 "verify existing runtime or perform initial v1 backfill before start"
 REPORT_DIR="$BACKUP_DIR/prod-backfill-$SHA7-$TS"; mkdir -p "$REPORT_DIR"
 backfill() { dcrun app python scripts/backfill_multi_program.py "$@"; }
 num() { sed -nE "s/^ *$2: ([0-9]+)( .*)?\$/\\1/p" "$1" | head -n1; }   # <file> <label> — число из отчёта backfill
@@ -929,6 +978,7 @@ fi
 log "training_sessions by origin: $(dbq "select /*q:origins*/ coalesce(string_agg(coalesce(origin,'null')||'='||n, ' ' order by origin), '') from (select origin, count(*) n from training_sessions group by origin) s")"
 
 # ------------------------------------------------------------------------------------------------ 10 start
+require_shop_offline
 if [ "$MODE" = "rehearse-check" ]; then
   phase 10 "rehearsal: start web only (bot never starts), healthcheck, stop web again"
   dc up -d --no-build web
@@ -939,6 +989,7 @@ else
   dc up -d --no-build app web
   SERVICES="app web"
 fi
+require_shop_offline
 deadline=$((SECONDS + HEALTH_TIMEOUT))
 until bgwait curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; do
   [ "$SECONDS" -lt "$deadline" ] || die "healthcheck $HEALTH_URL did not pass within ${HEALTH_TIMEOUT}s"
@@ -972,12 +1023,14 @@ done
 
 # ------------------------------------------------------------------------------------------------ 11 finish
 phase 11 "finish (post-deploy-cleanup is NOT run: it would prune the rollback images)"
+MIGRATED_NOW=$WILL
+if [ "$VERIFY_EXISTING" = 1 ]; then MIGRATED_NOW=0; fi
 if [ "$MODE" = "rehearse-check" ]; then
   dc stop web
   mf rehearsal_ok_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   summary
-  log "REHEARSAL OK sha=$SHA alembic=$HEADS onboarded=$ONB migrated=$WILL; app/web are STOPPED (rehearsal never leaves services running)"
-  log "rehearse R3 next: $ROLLBACK_BIN R3 $MANIFEST check"
+  log "REHEARSAL OK sha=$SHA alembic=$HEADS onboarded=$ONB migrated=$MIGRATED_NOW; app/web are STOPPED (rehearsal never leaves services running)"
+  if [ "$EXPECTED_TO_REV" != df7a9c5b3201 ]; then log "rehearse R3 next: $ROLLBACK_BIN R3 $MANIFEST check"; fi
   exit 0
 fi
 mf deploy_ok_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -987,6 +1040,10 @@ for kind in prod-pre prod-prestop; do
   for f in "${old_dumps[@]}"; do rm -f -- "$f" "$f.sha256"; log "rotated old backup $f"; done
 done
 summary
-echo "rollback within the observation window (runbook §7; R3 loses everything written since $(sed -n 's/^backup_at=//p' "$MANIFEST")):"
-echo "  R3: $ROLLBACK_BIN R3 $MANIFEST check   then   ... apply ROLLBACK-R3-$RUN_ID"
-log "PRODUCTION GUARDED DEPLOY OK sha=$SHA alembic=$HEADS onboarded=$ONB migrated_now=$WILL services=started"
+if [ "$EXPECTED_TO_REV" = df7a9c5b3201 ]; then
+  rollback_hint
+else
+  echo "rollback within the observation window (runbook §7; R3 loses everything written since $(sed -n 's/^backup_at=//p' "$MANIFEST")):"
+  echo "  R3: $ROLLBACK_BIN R3 $MANIFEST check   then   ... apply ROLLBACK-R3-$RUN_ID"
+fi
+log "PRODUCTION GUARDED DEPLOY OK sha=$SHA alembic=$HEADS onboarded=$ONB migrated_now=$MIGRATED_NOW services=started"

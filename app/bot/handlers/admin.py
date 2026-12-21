@@ -481,6 +481,9 @@ async def handle_admin_grant_days_start(callback: CallbackQuery, state: FSMConte
 
     user_id = int(callback.data.removeprefix("admin_grant_days:"))
     user = await UserRepository(session).get_by_id(user_id)
+    if user is None or (user.paid_course and user.onboarding_completed_at is None):
+        await callback.answer("До завершения регистрации используй раздел «Заявки на грант».", show_alert=True)
+        return
     await state.update_data(admin_target_user_id=user_id)
     await state.set_state(AdminStates.waiting_for_grant_days)
     await callback.message.answer(
@@ -501,7 +504,15 @@ async def handle_admin_grant_days_value(message: Message, state: FSMContext, ses
         return
 
     data = await state.get_data()
-    user = await UserRepository(session).get_by_id(data["admin_target_user_id"])
+    if not _is_admin(message.from_user.id):
+        await state.clear()
+        await message.answer(texts.ADMIN_ACCESS_DENIED)
+        return
+    user = await UserRepository(session).get_by_id_for_update(data["admin_target_user_id"])
+    if user.paid_course and user.onboarding_completed_at is None:
+        await state.clear()
+        await message.answer("До завершения регистрации используй раздел «Заявки на грант».")
+        return
     updated = await SubscriptionService(session).grant_by_admin(user.id, now=datetime.now(UTC), days=days)
 
     await state.clear()
@@ -700,11 +711,19 @@ async def handle_admin_test_payment(callback: CallbackQuery, session: AsyncSessi
     if not _is_admin(callback.from_user.id):
         await callback.answer(texts.ADMIN_ACCESS_DENIED, show_alert=True)
         return
+    # This legacy diagnostic creates a real order and grants a subscription.
+    # An old inline keyboard must not bypass the pilot or a sales pause.
+    if settings.paid_course_enabled:
+        await callback.answer(texts.LEGACY_SALES_PAUSED, show_alert=True)
+        return
     if not _robokassa_available():
         await callback.answer(texts.ADMIN_TEST_PAYMENT_UNAVAILABLE, show_alert=True)
         return
 
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None or user.paid_course:
+        await callback.answer(texts.LEGACY_SALES_PAUSED, show_alert=True)
+        return
     client = RobokassaClient(
         merchant_login=settings.robokassa_merchant_login,
         password_1=settings.robokassa_password_1,

@@ -11,10 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.bot import texts
 from app.db.base import async_session_factory
 from app.db.repositories.users import UserRepository
-from app.db.repositories.workouts import WorkoutRepository
 from app.diagnostics import safe_exception_trace
 from app.domain.constants import DEFAULT_TRAINING_REMINDER_HOUR
 from app.services.plan_spacing import MainSpacingService
+from app.services.program_access import ProgramAccessService
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,6 @@ POLL_INTERVAL_MINUTES = 15
 async def _send_training_reminders(session: AsyncSession, bot: Bot) -> int:
     sent = 0
     users_repo = UserRepository(session)
-    workouts = WorkoutRepository(session)
     users = await users_repo.list_onboarded()
 
     for user in users:
@@ -55,13 +54,13 @@ async def _send_training_reminders(session: AsyncSession, bot: Bot) -> int:
         if user.training_reminder_last_sent_date == local_now.date():
             continue
 
-        history = await workouts.list_for_user(user.id)
-        if not history:
+        now = local_now.astimezone(UTC)
+        if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=now):
             continue
         # issue #304 (K1): «сегодня отдых» — тот же серверный источник, что запрет старта (два полных
         # дня отдыха, даты в поясе пользователя): не напоминаем о тренировке, которую сервер отклонит.
-        spacing = await MainSpacingService(session).status(user, now=datetime.now(UTC))
-        if spacing.too_early:
+        spacing = await MainSpacingService(session).status(user, now=now)
+        if spacing.last_start_at is None or spacing.too_early:
             continue
 
         try:

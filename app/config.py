@@ -1,3 +1,6 @@
+import re
+from urllib.parse import urlsplit
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,6 +17,14 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
     admin_ids: str = ""
+    paid_course_enabled: bool = False
+    course_sales_paused: bool = False
+    course_pilot_ids: str = ""
+    course_seller: str = ""
+    course_offer_url: str = ""
+    course_privacy_url: str = ""
+    course_shop_origin: str = ""  # Separate HTTPS shop, disabled unless explicitly configured.
+    bot_username: str = ""
     admin_sheet_url: str = ""
     robokassa_merchant_login: str = ""
     robokassa_password_1: str = ""
@@ -49,6 +60,41 @@ class Settings(BaseSettings):
     # ADMIN_SHEET_URL/ROBOKASSA_* выше: сервис можно выкатить в проде до
     # того, как для него готов реальный домен.
     mini_app_url: str = ""
+
+    @property
+    def course_documents_ready(self) -> bool:
+        # Approved public PDFs only. The store itself must never be a payment
+        # destination reachable from a Telegram terms link.
+        if not self.course_seller.strip() or len(self.course_seller) > 250:
+            return False
+        if self.course_offer_url == self.course_privacy_url:
+            return False
+        for link in (self.course_offer_url, self.course_privacy_url):
+            if not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[a-zA-Z0-9_./-]+[.]pdf", link):
+                return False
+            if urlsplit(link).hostname == urlsplit(self.course_shop_origin).hostname:
+                return False
+        return True
+
+    @property
+    def course_audience_configured(self) -> bool:
+        return self.course_pilot_ids == "all" or bool(
+            re.fullmatch(r"[1-9][0-9]{0,18}(?:,[1-9][0-9]{0,18})*", self.course_pilot_ids)
+        )
+
+    def course_registration_enabled(self, telegram_id: int) -> bool:
+        # Registration is durable. A pause in checkout must not turn a new
+        # member of the paid cohort into a legacy free account.
+        return self.paid_course_enabled and self.course_audience_configured and (
+            self.course_pilot_ids == "all" or str(telegram_id) in self.course_pilot_ids.split(",")
+        )
+
+    def course_sales_allowed(self, telegram_id: int) -> bool:
+        return (
+            not self.course_sales_paused
+            and self.course_registration_enabled(telegram_id)
+            and self.course_documents_ready
+        )
 
     @property
     def admin_id_list(self) -> list[int]:

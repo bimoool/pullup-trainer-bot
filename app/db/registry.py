@@ -13,6 +13,7 @@ A new model module MUST be added to the import list below.
 
 from app.db import (
     models,  # noqa: F401 — registers the legacy/bot tables
+    models_grant,  # noqa: F401 — grant applications and decisions
     models_program,  # noqa: F401 — registers the multi-program (v2) tables
 )
 from app.db.base import Base
