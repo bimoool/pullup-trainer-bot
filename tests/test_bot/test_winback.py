@@ -177,3 +177,25 @@ async def test_pending_or_declined_grant_stops_expired_customers(bot, session, f
     await session.commit()
     await send_sales_messages(bot, session=session, now=START + 7 * DAY)
     assert not messages(bot)
+
+
+async def test_pending_order_supersedes_manual_sales_pitch(bot, dispatcher, session, former):
+    from app.services.robokassa import RobokassaService
+    from tests.test_services.test_robokassa_service import FakeRobokassaClient
+
+    former.return_offer_at = datetime.now(UTC) - 12 * DAY
+    await RobokassaService(session, FakeRobokassaClient()).create_payment_link(former.id)
+    note = await offers(bot, dispatcher, session, former)
+    assert "повторно" in note.text.lower() and "/paysupport" in note.text
+    assert not {"course_methods", "grant_apply"}.intersection(callbacks(note))
+
+
+def test_unstarted_never_told_to_return():
+    from app.db.models import User
+
+    member = User(
+        paid_course=True, course_cohort="unstarted", return_offer_at=START,
+        sales_consent_at=START, timezone="UTC", subscription_status=SubscriptionStatus.NONE,
+    )
+    first = scheduled_notice(member, START + DAY)
+    assert first and "возвращайся" not in first.text.lower()

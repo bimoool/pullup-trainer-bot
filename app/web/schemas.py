@@ -601,6 +601,7 @@ class SubscriptionResponse(BaseModel):
     can_purchase: bool = False
     retained_access: bool = False
     returning_member: bool = False
+    payment_pending: bool = False
     baseline_required: bool = False
     price_stars: int | None = None
     bot_url: str | None = None

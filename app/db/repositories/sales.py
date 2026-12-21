@@ -32,7 +32,7 @@ class SalesRepository:
         user_id = user.id
         recent_invoice = exists().where(
             Event.user_id == user_id,
-            Event.event_type == "course_invoice_issued",
+            Event.event_type.in_(("course_invoice_issued", "course_rub_invoice_issued")),
             Event.created_at > now - timedelta(days=1),
         )
         pending = exists().where(

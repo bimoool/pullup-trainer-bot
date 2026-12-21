@@ -7,7 +7,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from app.config import settings
-from app.db.models import BodyMetric, Gender, SubscriptionStatus, User
+from app.db.models import (
+    BodyMetric,
+    Gender,
+    PendingPayment,
+    PendingPaymentStatus,
+    Subscription,
+    SubscriptionSource,
+    SubscriptionStatus,
+    User,
+)
 from app.db.repositories.body_metrics import BodyMetricRepository
 
 
@@ -33,16 +42,28 @@ class UserRepository:
         )
         return (await self._session.scalars(select(User).where(User.telegram_id == telegram_id))).one()
 
-    async def legacy_course_accounts(self, *, cutoff: datetime, lock: bool) -> list[User]:
+    async def legacy_course_accounts(
+        self, *, cutoff: datetime, lock: bool
+    ) -> list[tuple[User, bool, bool]]:
+        """Snapshot only. Stars history is a reconciliation hint, never a contract status."""
+        pending = select(PendingPayment.id).where(
+            PendingPayment.user_id == User.id, PendingPayment.status == PendingPaymentStatus.PENDING,
+        ).exists()
+        stars_history = select(Subscription.id).where(
+            Subscription.user_id == User.id, Subscription.source == SubscriptionSource.STARS,
+        ).exists()
         query = (
-            select(User)
-            .options(load_only(User.id, User.paid_course, User.course_cohort, User.return_offer_at))
+            select(User, pending, stars_history)
+            .options(load_only(
+                User.id, User.paid_course, User.course_cohort, User.return_offer_at,
+                User.sales_consent_at, User.subscription_status, User.subscription_expires_at,
+            ))
             .where(User.paid_course.is_(False), User.course_cohort.is_(None), User.created_at <= cutoff)
             .order_by(User.id)
         )
         if lock:
             query = query.with_for_update()
-        return list(await self._session.scalars(query))
+        return [(user, pending, stars) for user, pending, stars in await self._session.execute(query)]
 
     async def get_by_id(self, user_id: int) -> User | None:
         return await self._session.get(User, user_id)

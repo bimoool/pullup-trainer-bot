@@ -236,16 +236,14 @@ async def hello(
             is_admin=is_admin, **course,
         )
 
-    history = await WorkoutRepository(session).list_for_user(user.id)
-    if not history:
+    spacing = await MainSpacingService(session).status(user, now=datetime.now(UTC))
+    readiness = gap_readiness(spacing)
+    if readiness is None:
         return HelloResponse(
             name=name, onboarding_step="done", readiness_status=None, days_since_last_workout=None,
             is_admin=is_admin, **course,
         )
 
-    now = datetime.now(UTC)
-    spacing = await MainSpacingService(session).status(user, now=now)
-    readiness = gap_readiness(spacing) or check_training_readiness(history[-1].performed_at.date(), now.date())
     return HelloResponse(
         name=name, onboarding_step="done",
         readiness_status=readiness.status.value,
@@ -1395,12 +1393,12 @@ async def get_subscription(
             price_stars=None, days=0, pricing_text_html=status_label, robokassa_available=False,
         )
     if course:
-        course["can_purchase"] = settings.paid_course_enabled and (
-            user is None or (
-                StarsService.can_purchase(user, now=datetime.now(UTC))
-                and not await PendingPaymentRepository(session).open_robokassa_order(user.id)
+        if user and await PendingPaymentRepository(session).open_robokassa_order(user.id):
+            course.update(payment_pending=True, can_purchase=False, price_stars=None)
+        else:
+            course["can_purchase"] = settings.paid_course_enabled and (
+                user is None or StarsService.can_purchase(user, now=datetime.now(UTC))
             )
-        )
         if user and user.return_offer_at:
             course["returning_member"] = True
         course["baseline_required"] = user is None or (

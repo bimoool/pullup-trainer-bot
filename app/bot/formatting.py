@@ -31,15 +31,23 @@ def format_subscription_status(user: User, *, show_expired_date: bool = False) -
     дату и для EXPIRED."""
     if getattr(user, "course_cohort", None) == "retained":
         return "Бесплатный доступ без ограничения срока"
-    label = SUBSCRIPTION_STATUS_LABELS[user.subscription_status]
-    if user.subscription_expires_at is not None and user.subscription_status in (
+    now = datetime.now(UTC)
+    status = user.subscription_status
+    if (
+        status in (SubscriptionStatus.TRIAL, SubscriptionStatus.ACTIVE)
+        and user.subscription_expires_at is not None
+        and user.subscription_expires_at <= now
+    ):
+        status = SubscriptionStatus.EXPIRED
+    label = SUBSCRIPTION_STATUS_LABELS[status]
+    if user.subscription_expires_at is not None and status in (
         SubscriptionStatus.TRIAL, SubscriptionStatus.ACTIVE,
     ):
-        days_left = max((user.subscription_expires_at.date() - datetime.now(UTC).date()).days, 0)
+        days_left = (user.subscription_expires_at.date() - now.date()).days
         label += texts.PROFILE_SUBSCRIPTION_DAYS_LEFT.format(
             days_left=days_left, expires_at=user.subscription_expires_at.strftime("%d.%m.%Y"),
         )
-    elif show_expired_date and user.subscription_expires_at is not None and user.subscription_status == SubscriptionStatus.EXPIRED:
+    elif show_expired_date and user.subscription_expires_at is not None and status == SubscriptionStatus.EXPIRED:
         label += texts.ADMIN_SUBSCRIPTION_EXPIRED_DATE.format(
             expires_at=user.subscription_expires_at.strftime("%d.%m.%Y"),
         )

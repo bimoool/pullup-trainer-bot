@@ -142,13 +142,15 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
           </button>
         ) : (
           <>
-            {firstPurchase && (
+            {firstPurchase && !subscription.payment_pending && (
               <p>Два занятия в неделю на силу и выносливость. Ты отмечаешь подходы, а Турникмэн подбирает нагрузку на следующую тренировку.</p>
             )}
             {returning && !firstPurchase && (
               <p>Возвращайся к тренировкам. Твоя история сохранена. Разовый платёж поддержит работу бота и поможет закрепить решение вернуться на турник.</p>
             )}
-            {!subscription.can_purchase && !granted && <p>Покупка временно недоступна.</p>}
+            {subscription.payment_pending ? (
+              <p>Есть незавершённый заказ. Если деньги списаны, не плати повторно. Проверь доступ через 10 минут. Если он не появился, напиши в поддержку.</p>
+            ) : !subscription.can_purchase && !granted && <p>Покупка временно недоступна.</p>}
             {subscription.can_purchase && subscription.price_stars != null && phase !== "confirmed" && (
               <>
                 <p className="course-price">{subscription.days} дней тренировок</p>

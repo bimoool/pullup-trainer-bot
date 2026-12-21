@@ -127,3 +127,27 @@ async def test_robokassa_concurrent_pollers_credit_and_notify_once(session, user
     notify.assert_awaited_once()
     await session.refresh(user)
     assert user.subscription_expires_at == NOW + timedelta(days=30)
+
+
+async def test_conflicting_order_cannot_block_other_paid_orders(session, user, caplog):
+    client = FakeRobokassaClient()
+    service = RobokassaService(session, client)
+    other = User(telegram_id=1012)
+    session.add(other)
+    await session.flush()
+    await service.create_payment_link(user.id)
+    await service.create_payment_link(user.id)
+    pending = PendingPaymentRepository(session)
+    first, second = sorted(await pending.list_pending(), key=lambda order: order.id)
+    await SubscriptionService(session).extend(
+        other.id, now=NOW, days=30, source=SubscriptionSource.ROBOKASSA,
+        payment_reference=first.external_order_id,
+    )
+    client.statuses = {first.id: "paid", second.id: "paid"}
+    await session.commit()
+    notify = AsyncMock()
+    assert await service.sync_pending_payments(now=NOW, on_confirmed=notify) == 1
+    assert await pending.list_pending() == [first]
+    notify.assert_awaited_once_with(second)
+    assert user.subscription_expires_at == NOW + timedelta(days=30)
+    assert "payment owner conflict" in caplog.text

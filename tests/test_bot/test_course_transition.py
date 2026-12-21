@@ -171,3 +171,32 @@ async def test_return_grant_keeps_baseline_and_finishes_sales(session, original,
     assert await BaselineRepository(session).get_latest_for_user(member.id) == baseline
     member.sales_consent_at = CUT
     assert scheduled_notice(member, start + DAY) is None
+
+
+async def test_transition_preview_separates_reach_and_payment_holds(session, original):
+    from app.db.models import SubscriptionSource
+    from app.services.robokassa import RobokassaService
+    from tests.test_services.test_robokassa_service import FakeRobokassaClient
+
+    active, lapsed, _never, late = original
+    for member in original:
+        member.sales_consent_at = CUT
+    await SubscriptionService(session).extend(
+        active.id, now=CUT - DAY, days=30, source=SubscriptionSource.STARS,
+        payment_reference="recurring-to-verify",
+    )
+    await session.commit()
+    before = await transition_legacy_accounts(session, cutoff=CUT)
+    service = RobokassaService(session, FakeRobokassaClient())
+    await service.create_payment_link(lapsed.id)
+    await service.create_payment_link(lapsed.id)
+    await service.create_payment_link(late.id)
+    await session.commit()
+    after = await transition_legacy_accounts(session, cutoff=CUT)
+    assert before.fingerprint != after.fingerprint
+    assert after.pending_accounts == 1
+    assert after.retained_with_stars_history == 1
+    assert after.consented_without_active_access_or_order == 1
+    assert not any(member.paid_course for member in original)
+    with pytest.raises(ValueError, match="changed"):
+        await transition_legacy_accounts(session, cutoff=CUT, expected_fingerprint=before.fingerprint)

@@ -11,6 +11,7 @@ from app.db.models import SubscriptionStatus, User
 from app.db.models_grant import GrantStatus
 from app.db.repositories.baselines import BaselineRepository
 from app.db.repositories.grants import GrantRepository
+from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.db.repositories.sales import SalesRepository
 from app.db.repositories.users import UserRepository
 from app.services.sales import Action, grant_available, local_date, return_offer, return_start
@@ -70,6 +71,13 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
         return
     if not settings.paid_course_enabled or not user.paid_course:
         await message.answer("Текущие условия доступа можно посмотреть в профиле.")
+        return
+    if await PendingPaymentRepository(session).open_robokassa_order(user.id):
+        await message.answer(
+            "Есть незавершённый заказ. Если деньги списаны, не плати повторно. "
+            "Через 10 минут проверь доступ командой /start. Если доступ не появился, напиши /paysupport.",
+            reply_markup=keyboard([], enabled=True) if user.sales_consent_at else None,
+        )
         return
     now = datetime.now(UTC)
     expires = user.subscription_expires_at

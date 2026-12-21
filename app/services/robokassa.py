@@ -17,7 +17,7 @@ from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.diagnostics import safe_exception_trace
 from app.domain.constants import SUBSCRIPTION_DAYS, SUBSCRIPTION_DESCRIPTION, SUBSCRIPTION_PRICE_RUB
 from app.services.course_pass import CoursePassService
-from app.services.subscription import SubscriptionService
+from app.services.subscription import PaymentOwnerConflict, SubscriptionService
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +209,10 @@ class RobokassaService:
             await self._pending_payments.set_external_order_id(
                 pending.id, f"{COURSE_ORDER_PREFIX}{pending.id}"
             )
+            await EventRepository(self._session).create(
+                user_id=user_id, event_type="course_rub_invoice_issued",
+                payload={"provider": "robokassa", "amount_rub": pending.amount_rub, "order_id": pending.id},
+            )
         elif (
             pending.user_id != user_id
             or pending.external_order_id != f"{COURSE_ORDER_PREFIX}{pending.id}"
@@ -251,35 +255,48 @@ class RobokassaService:
                 continue
             if status not in (_STATUS_PAID, _STATUS_FAILED):
                 continue
-            order = await self._pending_payments.pending_for_update(payment.id)
-            if order is None:
+            try:
+                # A conflicting receipt stays pending for reconciliation. Roll back only
+                # this order, without expiring the remaining rows loaded for the poll.
+                async with self._session.begin_nested():
+                    order = await self._pending_payments.pending_for_update(payment.id)
+                    if order is not None:
+                        if status == _STATUS_FAILED:
+                            await self._pending_payments.mark_failed(order.id, resolved_at=now)
+                        else:
+                            await self._credit(order, now=now, course=course, invoice_id=invoice_id)
+            except PaymentOwnerConflict:
+                logger.error("robokassa: payment owner conflict, reconciliation required")
                 continue
-            if status == _STATUS_FAILED:
-                await self._pending_payments.mark_failed(order.id, resolved_at=now)
+            if order is None or status == _STATUS_FAILED:
                 await self._session.commit()
                 continue
-            if course:
-                await CoursePassService(self._session).grant(
-                    order.user_id, now=now, source=SubscriptionSource.ROBOKASSA,
-                    payment_reference=invoice_id,
-                )
-                await EventRepository(self._session).create(
-                    user_id=order.user_id, event_type="course_invoice_paid",
-                    payload={"provider": "robokassa", "amount_rub": order.amount_rub},
-                )
-            else:
-                await self._subscriptions.extend(
-                    order.user_id,
-                    now=now,
-                    days=order.days,
-                    source=SubscriptionSource.ROBOKASSA,
-                    payment_reference=order.external_order_id,
-                )
-            await GrantRepository(self._session).mark_paid(order.user_id, now=now)
-            await self._pending_payments.mark_confirmed(order.id, resolved_at=now)
             # A later order or a Telegram failure must not roll back this payment.
             await self._session.commit()
             confirmed += 1
             if on_confirmed is not None:
                 await on_confirmed(order)
         return confirmed
+
+    async def _credit(
+        self, order: PendingPayment, *, now: datetime, course: bool, invoice_id: str
+    ) -> None:
+        if course:
+            await CoursePassService(self._session).grant(
+                order.user_id, now=now, source=SubscriptionSource.ROBOKASSA,
+                payment_reference=invoice_id,
+            )
+            await EventRepository(self._session).create(
+                user_id=order.user_id, event_type="course_invoice_paid",
+                payload={"provider": "robokassa", "amount_rub": order.amount_rub, "order_id": order.id},
+            )
+        else:
+            await self._subscriptions.extend(
+                order.user_id,
+                now=now,
+                days=order.days,
+                source=SubscriptionSource.ROBOKASSA,
+                payment_reference=order.external_order_id,
+            )
+        await GrantRepository(self._session).mark_paid(order.user_id, now=now)
+        await self._pending_payments.mark_confirmed(order.id, resolved_at=now)

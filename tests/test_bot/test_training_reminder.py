@@ -158,3 +158,37 @@ async def test_worker_skips_when_timezone_missing(session, user: User, bot: Bot)
     await send_training_reminders(bot, session=session)
 
     assert _sent_texts(bot) == []
+
+
+async def test_reminder_requires_access_even_with_history(session, user, bot):
+    from app.db.models import SubscriptionStatus
+
+    user.onboarding_completed_at = datetime.now(UTC) - timedelta(days=50)
+    user.timezone = "UTC"
+    user.training_reminder_enabled = True
+    user.training_reminder_hour = datetime.now(UTC).hour
+    user.paid_course = True
+    user.course_cohort = "returning"
+    user.subscription_status = SubscriptionStatus.ACTIVE
+    user.subscription_expires_at = datetime.now(UTC) - timedelta(days=1)
+    await _record_history(session, user, days_ago=18)
+    await session.commit()
+    await send_training_reminders(bot, session=session)
+    assert not _sent_texts(bot)
+    assert user.training_reminder_last_sent_date is None
+    user.course_cohort = "retained"
+    await session.commit()
+    await send_training_reminders(bot, session=session)
+    assert _sent_texts(bot) == [texts.TRAINING_REMINDER_TODAY]
+
+
+async def test_expired_label_without_profile_refresh(user):
+    from app.bot.formatting import format_subscription_status
+    from app.db.models import SubscriptionStatus
+
+    user.paid_course = True
+    for status in (SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIAL):
+        user.subscription_status = status
+        user.subscription_expires_at = datetime.now(UTC) - timedelta(hours=2)
+        assert format_subscription_status(user) == "истекла"
+        assert user.subscription_status == status

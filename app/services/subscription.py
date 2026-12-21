@@ -20,6 +20,10 @@ def entitled(status: SubscriptionStatus | str | None, expires_at: datetime | Non
     return expires_at is None or expires_at > now
 
 
+class PaymentOwnerConflict(ValueError):
+    """The reference is already credited to a different account."""
+
+
 class SubscriptionService:
     """Расчёт статуса подписки и поддержание кэша на users.subscription_*.
 
@@ -82,7 +86,7 @@ class SubscriptionService:
             raise ValueError("Missing payment reference")
         owner = await self._subscriptions.payment_owner_for_update(source, payment_reference)
         if owner is not None and owner != user_id:
-            raise ValueError("Payment already belongs to another account")
+            raise PaymentOwnerConflict("Payment already belongs to another account")
         return owner is not None
 
     async def extend(

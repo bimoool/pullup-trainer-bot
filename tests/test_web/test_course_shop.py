@@ -181,3 +181,53 @@ async def test_ruble_renewal_preserves_paid_days(shop, session):
     assert await RobokassaService(session, client).sync_pending_payments(now=now) == 1
     assert user.subscription_expires_at == now + 32 * DAY
     assert user.activation_deadline_at is None
+
+
+async def test_return_is_read_only_scoped_and_works_after_sales_pause(shop, session, monkeypatch):
+    from tests.test_web.test_subscription import _get_subscription
+
+    uid = 77881
+    body = {"login": login(uid)}
+    await shop.post("/checkout", json={**body, "action": "first"})
+    payments = PendingPaymentRepository(session)
+    order, = await payments.list_pending()
+    sub = await _get_subscription(session, uid)
+    assert sub.get("payment_pending") and not sub["can_purchase"]
+    page = await shop.get(f"/return?InvId={order.id}&success=1")
+    assert page.status_code == 200 and "Проверить оплату" in page.text
+    assert "https://t.me/course_test_bot" in page.text
+    assert (await shop.post("/status", json={})).status_code == 401
+    lookup = {**body, "invoice": str(order.id)}
+    assert (await shop.post("/status", json=lookup)).json()["state"] == "pending"
+    other = {**lookup, "login": login(77882)}
+    assert (await shop.post("/status", json=other)).json()["state"] == "unknown"
+    assert await UserRepository(session).get_by_telegram_id(77882) is None
+    assert not await SubscriptionRepository(session).list_for_user(order.user_id)
+    client = FakeRobokassaClient()
+    client.statuses[order.id] = "paid"
+    monkeypatch.setattr(settings, "paid_course_enabled", False)
+    assert (await shop.post("/checkout", json=body)).status_code == 404
+    assert await RobokassaService(session, client).sync_pending_payments(now=datetime.now(UTC)) == 1
+    assert (await shop.get("/return")).status_code == 200
+    assert (await shop.post("/status", json=lookup)).json()["state"] == "confirmed"
+    assert (await shop.post("/status", json={**lookup, "invoice": "999999"})).json()["state"] == "unknown"
+    assert len(await SubscriptionRepository(session).list_for_user(order.user_id)) == 1
+
+
+async def test_resume_does_not_inflate_ruble_invoices(shop, session):
+    from app.db.repositories.events import EventRepository
+
+    uid = 77883
+    for action in (None, "first", "resume-first"):
+        await shop.post("/checkout", json={"login": login(uid), "action": action})
+    order, = await PendingPaymentRepository(session).list_pending()
+    client = FakeRobokassaClient()
+    client.statuses[order.id] = "paid"
+    await RobokassaService(session, client).sync_pending_payments(now=datetime.now(UTC))
+    events = await EventRepository(session).list_for_user(order.user_id)
+    invoices = [e for e in events if e.event_type == "course_rub_invoice_issued"]
+    paid = [e for e in events if e.event_type == "course_invoice_paid"]
+    assert len(invoices) == len(paid) == 1
+    assert invoices[0].payload == paid[0].payload == {
+        "provider": "robokassa", "amount_rub": 990, "order_id": order.id,
+    }

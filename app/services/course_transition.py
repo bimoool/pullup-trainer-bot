@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.db.repositories.users import UserRepository
 from app.services.course_loyalty import active_legacy_user_ids, ever_trained_legacy_user_ids
+from app.services.subscription import entitled
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,9 @@ class TransitionSummary:
     retained: int
     returning: int
     unstarted: int
+    pending_accounts: int
+    retained_with_stars_history: int
+    consented_without_active_access_or_order: int
     fingerprint: str
 
 
@@ -40,15 +44,30 @@ async def transition_legacy_accounts(
     digest = hashlib.sha256(cutoff.isoformat().encode())
     counts = {"retained": 0, "returning": 0, "unstarted": 0}
     assignments = []
-    for user in eligible:
+    pending_accounts = retained_with_stars_history = consented = 0
+    for user, pending, stars in eligible:
         cohort = (
             "retained" if user.id in active else "returning" if user.id in trained else "unstarted"
         )
-        digest.update(f"\n{user.id}:{cohort}".encode())
+        covered = entitled(user.subscription_status, user.subscription_expires_at, now=cutoff)
+        eligible_consent = (
+            cohort != "retained" and user.sales_consent_at is not None
+            and user.sales_consent_at <= cutoff and not covered and not pending
+        )
+        pending_accounts += int(pending)
+        retained_with_stars_history += int(cohort == "retained" and stars)
+        consented += int(eligible_consent)
+        digest.update(f"\n{user.id}:{cohort}:{pending}:{stars}:{covered}:{eligible_consent}".encode())
         counts[cohort] += 1
         assignments.append((user, cohort))
 
-    summary = TransitionSummary(**counts, fingerprint=digest.hexdigest())
+    summary = TransitionSummary(
+        **counts,
+        pending_accounts=pending_accounts,
+        retained_with_stars_history=retained_with_stars_history,
+        consented_without_active_access_or_order=consented,
+        fingerprint=digest.hexdigest(),
+    )
     if apply:
         if summary.fingerprint != expected_fingerprint:
             raise ValueError("Account set changed. Review the current preview before applying")

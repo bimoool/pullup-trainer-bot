@@ -10,30 +10,95 @@ h1{font-size:clamp(34px,8vw,52px);line-height:1.04;letter-spacing:-.04em}
 section{padding:22px;border-radius:22px;background:#1f3029;margin:24px 0}
 strong{font-size:36px}small{color:#c4d2c9;display:block;font-size:15px}
 button{color:#0a1a0d;background:#bbfc67;border:none;border-radius:14px;font:inherit;font-weight:700;width:100%;padding:16px;cursor:pointer}
+a{color:#bbfc67}#open{display:block;text-align:center;padding:12px;background:#bbfc67;color:#101915;border-radius:14px;font-weight:700;text-decoration:none}
+.returning #return,[hidden],#open[hidden]{display:none}#check{background:transparent;color:#bbfc67;border:1px solid #718479;margin:12px 0}
 button:disabled{opacity:.6}p{margin:16px 0}#status{white-space:pre-line}
+@media(max-width:520px){
+  main{margin:0 auto;padding:18px 16px}h1{margin:16px 0}
+  section{margin:16px 0;padding:16px}p{margin:12px 0}
+  body{font-size:16px}small{font-size:14px}
+}
 </style>
 <main>
 <header>ТУРНИКМЭН</header>
-<h1>Месяц подтягиваний</h1>
+<h1 id="title">Месяц подтягиваний</h1>
+<div id="intro">
 <p>Две основные тренировки в неделю. Программа подберёт нагрузку, покажет подходы и отмерит отдых.</p>
+</div>
 <section>
+<div id="pricing">
 <strong>__PRICE__ ₽</strong> за 30 дней
-<small>Один платёж через Робокассу. Без автопродления.<br>После запуска планируем цену 3 000 ₽.</small>
-<p>Если это твой первый доступ и замера ещё нет, у тебя есть 14 дней на старт. При продлении все оплаченные дни сохранятся.</p>
+<small>Один платёж через Робокассу. Без автопродления.<br>Планируемая цена — 3&nbsp;000&nbsp;₽.</small>
+<p id="general">При первой покупке без замера у тебя до 14 дней на старт. При продлении оплаченные дни сохранятся.</p>
+</div>
 <p id="status" role="status">Войди с тем же аккаунтом Telegram, чтобы проверить доступ и условия до оплаты. Вход бесплатный.</p>
 <button hidden id="pay" type="button">Оплатить __PRICE__ ₽</button>
+<button hidden id="check" type="button">Проверить оплату</button>
+<a id="open" hidden href="https://t.me/__BOT__?start=course">Открыть тренировки</a>
 <script>
 const statusLine = document.getElementById("status");
 const pay = document.getElementById("pay");
+const check = document.getElementById("check");
+const openCourse = document.getElementById("open");
+const returned = location.pathname === "/return";
+const params = new URLSearchParams(location.search);
+const invoice = params.get("InvId") ?? params.get("InvID") ?? params.get("invId") ?? history.state?.invoice ?? null;
+if (returned) {
+  history.replaceState({invoice}, "", "/return");
+  document.getElementById("title").textContent = "Проверка оплаты";
+  document.body.classList.add("returning");
+  document.getElementById("intro").hidden = true;
+  document.getElementById("pricing").hidden = true;
+  statusLine.textContent = "Войди с тем же аккаунтом Telegram, чтобы проверить платёж. Повторно платить не нужно.";
+}
 let loginData, action;
+function requestLogin() {
+  loginData = action = null;
+  pay.hidden = check.hidden = openCourse.hidden = true;
+  statusLine.textContent = "Войди ещё раз с тем же аккаунтом Telegram. Повторно платить не нужно.";
+  document.getElementById("login").hidden = false;
+}
+async function checkStatus() {
+  check.disabled = true;
+  pay.hidden = true;
+  openCourse.hidden = true;
+  statusLine.textContent = "Проверяем заказ…";
+  try {
+    const response = await fetch("/status", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({login:loginData, invoice:returned ? invoice : null})
+    });
+    if (response.status === 401) return requestLogin();
+    if (!response.ok) throw new Error();
+    const {state} = await response.json();
+    const copy = {
+      confirmed:"Оплата подтверждена. Открой бота и нажми «Старт», чтобы перейти к тренировкам.",
+      pending:"Ждём подтверждения. Если деньги списаны, не плати повторно. Проверь через 10 минут. Если статус не изменится, напиши в поддержку.",
+      failed:"Заказ не оплачен или отменён. Если деньги списаны, обратись в поддержку.",
+      unknown:"Не нашли заказ. Проверь, с какого аккаунта сделана покупка. Если деньги списаны, обратись в поддержку."
+    };
+    statusLine.textContent = (invoice && returned ? "" : "Последний заказ. ") + (copy[state] || copy.unknown);
+    check.hidden = state !== "pending";
+    openCourse.hidden = state !== "confirmed";
+    if (state === "pending" && action?.startsWith("resume-")) pay.hidden = false;
+  } catch {
+    check.hidden = true;
+    statusLine.textContent = "Обнови страницу и войди снова для проверки. Повторно платить не нужно.";
+  } finally {
+    check.disabled = false;
+  }
+}
+check.addEventListener("click", checkStatus);
 async function checkout() {
   pay.disabled = true;
+  check.hidden = true;
   try {
     const response = await fetch("/checkout", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({login:loginData, action})
     });
-    if(!response.ok) throw new Error();
+    if (response.status === 401) return requestLogin();
+    if (!response.ok) throw new Error();
     const offer = await response.json();
     if(offer.url) {
       if(new URL(offer.url).origin !== "https://auth.robokassa.ru") throw new Error();
@@ -42,7 +107,9 @@ async function checkout() {
     }
     statusLine.textContent = offer.terms;
     action = offer.action;
+    document.getElementById("pricing").hidden = !action;
     pay.hidden = !action;
+    check.hidden = !action?.startsWith("resume-");
     pay.textContent = action?.startsWith("resume-") ? "Вернуться к счёту на __PRICE__ ₽" : "Оплатить __PRICE__ ₽";
     pay.disabled = false;
   } catch {
@@ -54,14 +121,16 @@ function signedIn(user) {
   loginData = user;
   action = null;
   document.getElementById("login").hidden = true;
+  document.getElementById("general").hidden = true;
+  document.getElementById("pricing").hidden = true;
   statusLine.textContent = "Проверяем доступ…";
-  checkout();
+  if (returned) checkStatus(); else checkout();
 }
 pay.addEventListener("click", checkout);
 </script>
 <div id="login"><script async src="https://telegram.org/js/telegram-widget.js?22"
  data-telegram-login="__BOT__" data-size="large" data-onauth="signedIn(user)" data-lang="ru"></script></div>
 </section>
-<small>После оплаты открой @__BOT__ в Telegram и нажми «Старт». Проверка платежа обычно занимает до пяти минут. Помощь с оплатой в боте — /paysupport.</small>
+<small>Проверка оплаты может занять до 10 минут. <span id="return"><a href="/return">Проверить оплату</a> · </span> <a href="https://t.me/__BOT__?start=support">Помощь с оплатой</a></small>
 </main>
 </html>

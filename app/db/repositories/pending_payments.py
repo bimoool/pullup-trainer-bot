@@ -43,6 +43,18 @@ class PendingPaymentRepository:
             .execution_options(populate_existing=True)
         )
 
+    async def course_order_status(
+        self, user_id: int, *, prefix: str, invoice_id: int | None
+    ) -> PendingPaymentStatus | None:
+        query = select(PendingPayment.status).where(
+            PendingPayment.user_id == user_id,
+            PendingPayment.provider == PendingPaymentProvider.ROBOKASSA,
+            PendingPayment.external_order_id.startswith(prefix),
+        )
+        if invoice_id is not None:
+            query = query.where(PendingPayment.id == invoice_id)
+        return await self._session.scalar(query.order_by(PendingPayment.id.desc()).limit(1))
+
     async def pending_for_update(self, payment_id: int) -> PendingPayment | None:
         """A concurrent poll may have resolved the same order during the network call."""
         return await self._session.scalar(

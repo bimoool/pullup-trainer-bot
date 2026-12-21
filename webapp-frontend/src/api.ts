@@ -517,6 +517,7 @@ export interface SubscriptionResponse {
   can_purchase?: boolean;
   retained_access?: boolean;
   returning_member?: boolean;
+  payment_pending?: boolean;
   bot_url?: string | null;
   is_onboarded: boolean;
   status: string | null;

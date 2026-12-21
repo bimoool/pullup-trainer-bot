@@ -182,3 +182,14 @@ test("После пропущенного первого месяца повто
   await expect(page.getByText(/Срок начнётся сразу после оплаты/)).toBeVisible();
   await expect(page.getByText(/На первый замер есть 14 дней/)).toHaveCount(0);
 });
+
+test("Открытый заказ показывает статус вместо повторной продажи", async ({ page }) => {
+  await page.route("**/api/subscription", (route) => route.fulfill({ json: {
+    is_onboarded: true, paid_course: true, payment_pending: true, can_purchase: false,
+    has_access: false, price_stars: null, days: 30, status: "expired", status_label: "Срок истёк",
+  } }));
+  await openMemberSubscription(page);
+  await expect(page.getByText(/не плати повторно/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Проверить доступ" })).toBeVisible();
+  await expect(page.getByText(/⭐|Условия оплаты|Покупка временно недоступна/)).toHaveCount(0);
+});
