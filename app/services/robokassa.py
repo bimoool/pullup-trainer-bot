@@ -1,8 +1,9 @@
 import hashlib
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Protocol
 from urllib.parse import urlencode
 from xml.etree import ElementTree
@@ -35,10 +36,8 @@ ROBOKASSA_OP_STATE_URL = "https://auth.robokassa.ru/Merchant/WebService/Service.
 # оплаты, 60 = деньги пришли, но зачисление магазину отклонено и возвращено
 # покупателю — тоже FAILED, не просто "отменён", но по сути та же
 # невозможность продлить подписку). OpStateExt принципиально не работает
-# для тестовых платежей (IsTest=1) — реальный код ни разу не был подтверждён
-# на завершённом платеже, только по документации + структуре ответа
-# сервера (Result/Code=1 на неверной подписи совпал с задокументированным
-# буквально). Первый настоящий платёж всё ещё стоит сверить вручную.
+# для тестовых платежей (IsTest=1). В docs/payments.md подтверждён Code=100
+# у прежнего платежа. Формат суммы Info/OutSum требует отдельной сверки.
 _STATE_CODE_PAID = 100
 _STATE_CODE_CANCELLED = 10
 _STATE_CODE_REJECTED_AND_REFUNDED = 60
@@ -123,41 +122,50 @@ def _local_tag(element: ElementTree.Element) -> str:
 
 
 def _child(element: ElementTree.Element, tag_name: str) -> ElementTree.Element | None:
-    return next((child for child in element if _local_tag(child) == tag_name), None)
+    matches = [child for child in element if _local_tag(child) == tag_name]
+    if len(matches) > 1:
+        raise RobokassaAPIError(-1, f"Ambiguous {tag_name} in OpState")
+    return matches[0] if matches else None
+
+
+def _code(section: ElementTree.Element | None) -> int:
+    node = _child(section, "Code") if section is not None else None
+    if node is None or len(node) or not re.fullmatch(r"-?[0-9]+", (node.text or "").strip()):
+        raise RobokassaAPIError(-1, "Missing or invalid code in OpState")
+    return int(node.text)
 
 
 def _parse_operation_state(xml_text: str, *, expected_rub: int | None = None) -> str:
     root = ElementTree.fromstring(xml_text)
 
     result = _child(root, "Result")
-    result_code_el = _child(result, "Code") if result is not None else None
-    result_code = int(result_code_el.text) if result_code_el is not None and result_code_el.text else -1
+    result_code = _code(result)
     if result_code != 0:
         description_el = _child(result, "Description") if result is not None else None
         description = description_el.text if description_el is not None else ""
         raise RobokassaAPIError(result_code, description or "")
 
-    state = _child(root, "State")
-    code_el = _child(state, "Code") if state is not None else None
-    if code_el is None or code_el.text is None:
-        raise RobokassaAPIError(-1, "Не нашёл <State><Code> в ответе OpState")
-    code = int(code_el.text)
+    code = _code(_child(root, "State"))
 
     if code == _STATE_CODE_PAID:
         # Legacy orders do not store a price. Never guess it from today's tariff.
         if expected_rub is not None:
             info = _child(root, "Info")
             amount = _child(info, "OutSum") if info is not None else None
-            try:
-                received = Decimal(amount.text) if amount is not None and amount.text else None
-            except InvalidOperation as error:
-                raise RobokassaAPIError(-1, "Invalid payment amount") from error
-            if received is None or not received.is_finite() or received != expected_rub:
+            # Decimal accepts exponents and digit separators. Require one plain decimal.
+            value = (amount.text or "").strip() if amount is not None and len(amount) == 0 else ""
+            if not re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", value):
+                raise RobokassaAPIError(-1, "Invalid payment amount")
+            if expected_rub <= 0 or Decimal(value) != expected_rub:
                 raise RobokassaAPIError(-1, "Order and payment amounts differ")
         return _STATUS_PAID
     if code in (_STATE_CODE_CANCELLED, _STATE_CODE_REJECTED_AND_REFUNDED):
         return _STATUS_FAILED
     return _STATUS_PENDING
+
+
+def _order_details(order: PendingPayment) -> tuple[int, str, str, int | None, int]:
+    return order.user_id, order.provider, order.external_order_id, order.amount_rub, order.days
 
 
 class RobokassaService:
@@ -240,18 +248,21 @@ class RobokassaService:
         на следующем цикле."""
         confirmed = 0
         for payment in await self._pending_payments.list_pending(PendingPaymentProvider.ROBOKASSA):
+            checked = _order_details(payment)
             try:
                 course = payment.external_order_id.startswith(COURSE_ORDER_PREFIX)
                 invoice_id = payment.external_order_id.removeprefix(COURSE_ORDER_PREFIX)
-                if course and (
-                    invoice_id != str(payment.id) or not payment.amount_rub or payment.days != SUBSCRIPTION_DAYS
-                ):
+                if invoice_id != str(payment.id) or payment.days <= 0:
+                    raise ValueError("Invalid order")
+                if payment.amount_rub is not None and payment.amount_rub <= 0:
+                    raise ValueError("Invalid order amount")
+                if course and (payment.amount_rub is None or payment.days != SUBSCRIPTION_DAYS):
                     raise ValueError("Invalid course order")
                 status = await self._client.get_operation_state(
-                    int(invoice_id), expected_rub=payment.amount_rub
+                    payment.id, expected_rub=payment.amount_rub
                 )
             except (RobokassaAPIError, aiohttp.ClientError, TimeoutError, ValueError, ElementTree.ParseError) as exception:
-                logger.warning("robokassa: не удалось проверить статус платежа %s; %s", payment.id, safe_exception_trace(exception))
+                logger.warning("robokassa: status check failed; %s", safe_exception_trace(exception))
                 continue
             if status not in (_STATUS_PAID, _STATUS_FAILED):
                 continue
@@ -260,6 +271,11 @@ class RobokassaService:
                 # this order, without expiring the remaining rows loaded for the poll.
                 async with self._session.begin_nested():
                     order = await self._pending_payments.pending_for_update(payment.id)
+                    # populate_existing refreshes the same ORM object. Apply the result only
+                    # to the owner, reference and terms we saw before the provider call.
+                    if order is not None and _order_details(order) != checked:
+                        logger.error("robokassa: order changed during poll, reconciliation required")
+                        order = None
                     if order is not None:
                         if status == _STATUS_FAILED:
                             await self._pending_payments.mark_failed(order.id, resolved_at=now)

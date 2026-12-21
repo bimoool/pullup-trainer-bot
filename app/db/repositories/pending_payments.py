@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import PendingPayment, PendingPaymentProvider, PendingPaymentStatus
@@ -28,6 +28,15 @@ class PendingPaymentRepository:
             query = query.where(PendingPayment.provider == provider)
         result = await self._session.execute(query.order_by(PendingPayment.created_at))
         return list(result.scalars().all())
+
+    async def count_pending_robokassa(self, *, created_through: datetime | None = None) -> int:
+        query = select(func.count(PendingPayment.id)).where(
+            PendingPayment.provider == PendingPaymentProvider.ROBOKASSA,
+            PendingPayment.status == PendingPaymentStatus.PENDING,
+        )
+        if created_through is not None:
+            query = query.where(PendingPayment.created_at <= created_through)
+        return (await self._session.execute(query)).scalar_one()
 
     async def open_robokassa_order(self, user_id: int) -> PendingPayment | None:
         """Caller holds the user lock. Do not lock an order in reverse order here."""

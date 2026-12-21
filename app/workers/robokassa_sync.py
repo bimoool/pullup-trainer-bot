@@ -1,5 +1,5 @@
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
@@ -9,6 +9,7 @@ from app.bot import texts
 from app.config import settings
 from app.db.base import async_session_factory
 from app.db.models import PendingPayment
+from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.db.repositories.users import UserRepository
 from app.diagnostics import safe_exception_trace
 from app.services.robokassa import COURSE_ORDER_PREFIX, RobokassaClient, RobokassaService
@@ -16,17 +17,22 @@ from app.services.robokassa import COURSE_ORDER_PREFIX, RobokassaClient, Robokas
 logger = logging.getLogger(__name__)
 
 SYNC_INTERVAL_MINUTES = 5
+RECONCILE_AFTER_MINUTES = 2 * SYNC_INTERVAL_MINUTES
 JOB_ID = "robokassa_sync"
 
 
 async def sync_robokassa_payments(bot: Bot) -> None:
     """Каждый заказ сохраняется отдельной транзакцией до уведомления.
 
-    Без merchant_login/password_1/password_2 в конфиге список pending-заказов
-    для этого провайдера всегда пуст (кнопка оплаты Робокассой скрыта, пока
-    их нет — см. paywall_keyboard), так что воркер безопасно бездействует
-    до появления реальных ключей."""
+    Ранее выставленные счета нужно проверять и после остановки продаж.
+    Для проверки нужны логин и пароль №2. Возраст счёта не меняет его статус."""
     async with async_session_factory() as session:
+        payments = PendingPaymentRepository(session)
+        if not settings.robokassa_merchant_login or not settings.robokassa_password_2:
+            pending = await payments.count_pending_robokassa()
+            if pending:
+                logger.error("robokassa_sync: polling unavailable pending=%d", pending)
+            return
         client = RobokassaClient(
             merchant_login=settings.robokassa_merchant_login,
             password_1=settings.robokassa_password_1,
@@ -55,6 +61,14 @@ async def sync_robokassa_payments(bot: Bot) -> None:
                 logger.info("robokassa_sync: confirmation delivered")
 
         confirmed = await service.sync_pending_payments(now=datetime.now(UTC), on_confirmed=_notify)
+        overdue = await payments.count_pending_robokassa(
+            created_through=datetime.now(UTC) - timedelta(minutes=RECONCILE_AFTER_MINUTES)
+        )
+        if overdue:
+            logger.warning(
+                "robokassa_sync: overdue_pending=%d threshold_minutes=%d",
+                overdue, RECONCILE_AFTER_MINUTES,
+            )
     if confirmed:
         logger.info("robokassa_sync: confirmed %s payment(s)", confirmed)
 

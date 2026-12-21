@@ -1,6 +1,17 @@
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
-from app.db.models import PendingPaymentStatus, SubscriptionSource, SubscriptionStatus, User
+import pytest
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.db.models import (
+    PendingPayment,
+    PendingPaymentStatus,
+    SubscriptionSource,
+    SubscriptionStatus,
+    User,
+)
 from app.db.repositories.pending_payments import PendingPaymentRepository
 from app.db.repositories.subscriptions import SubscriptionRepository
 from app.db.repositories.users import UserRepository
@@ -152,3 +163,60 @@ async def test_provider_error_details_stay_private_and_other_payments_continue(s
     assert private_value not in caplog.text
     assert "RobokassaAPIError" in caplog.text
     assert all(record.exc_info is None for record in caplog.records)
+
+
+async def test_only_matching_legacy_invoice_can_still_clear_without_stored_amount(session, user):
+    client = FakeRobokassaClient()
+    client.get_operation_state = AsyncMock(return_value="paid")
+    service = RobokassaService(session, client)
+    await service.create_payment_link(user.id)
+    await service.create_payment_link(user.id)
+    repo = PendingPaymentRepository(session)
+    matched, broken = sorted(await repo.list_pending(), key=lambda row: row.id)
+    matched.amount_rub = broken.amount_rub = None
+    broken.external_order_id = str(broken.id + 100)
+    await session.commit()
+
+    assert await service.sync_pending_payments(now=NOW) == 1
+    assert await service.sync_pending_payments(now=NOW) == 0
+    client.get_operation_state.assert_awaited_once_with(matched.id, expected_rub=None)
+    assert await repo.list_pending() == [broken]
+    assert len(await SubscriptionRepository(session).list_for_user(user.id)) == 1
+
+
+@pytest.mark.parametrize("provider_status", ["paid", "failed"])
+async def test_stale_provider_response_cannot_resolve_a_changed_order(session, user, provider_status):
+    client = FakeRobokassaClient()
+    service = RobokassaService(session, client)
+    await service.course_link(user.id, None)
+    await session.commit()
+    repo = PendingPaymentRepository(session)
+    order, = await repo.list_pending()
+    sessions = async_sessionmaker(session.bind)
+
+    async def amend_during_request(inv_id, *, expected_rub):
+        assert inv_id == order.id and expected_rub == 990
+        async with sessions.begin() as writer:
+            await writer.execute(update(PendingPayment).where(PendingPayment.id == inv_id).values(amount_rub=950))
+        return provider_status
+
+    client.get_operation_state = amend_during_request
+    notify = AsyncMock()
+    assert await service.sync_pending_payments(now=NOW, on_confirmed=notify) == 0
+    assert await repo.list_pending() == [order]
+    assert not await SubscriptionRepository(session).list_for_user(user.id)
+    notify.assert_not_awaited()
+
+
+async def test_invalid_nonpositive_order_is_held_without_asking_provider(session, user):
+    client = FakeRobokassaClient()
+    client.get_operation_state = AsyncMock(return_value="paid")
+    service = RobokassaService(session, client)
+    await service.course_link(user.id, None)
+    repo = PendingPaymentRepository(session)
+    order, = await repo.list_pending()
+    order.amount_rub = -990
+    await session.commit()
+    assert await service.sync_pending_payments(now=NOW) == 0
+    client.get_operation_state.assert_not_awaited()
+    assert await repo.list_pending() == [order]
