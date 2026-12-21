@@ -36,6 +36,7 @@ type Props = {
    * любой момент из списка режимов ниже, а не только вместе с
    * напоминанием перед конкретной тренировкой. */
   onOpenWarmup: () => void;
+  onOpenPlans?: () => void;
 };
 
 type ScreenState =
@@ -52,6 +53,7 @@ type ScreenState =
 // самого диалога. Пользователь продолжает в боте, ничего не теряя —
 // у бота эти случаи по-прежнему работают как раньше.
 export const STATUS_MESSAGES: Record<string, string> = {
+  continue_in_plan: "Твоя программа «Подтягивания» уже в плане. Выбери следующее занятие.",
   no_access: "Нет активной подписки. Оформи её в боте, потом возвращайся сюда.",
   // "first_workout" (issue #124, PR 2) — GET /api/workout/plan больше не
   // возвращает этот статус для онбордившегося пользователя (снаряд теперь
@@ -553,7 +555,7 @@ function DeloadBlockAForm({ maxValue, onMaxChange }: { maxValue: string; onMaxCh
   );
 }
 
-export function WorkoutScreen({ initDataRaw, onLiveActiveChange, onOpenFaq, onOpenWarmup }: Props) {
+export function WorkoutScreen({ initDataRaw, onLiveActiveChange, onOpenFaq, onOpenWarmup, onOpenPlans }: Props) {
   const [showBackdate, setShowBackdate] = useState(false);
   const [showLive, setShowLive] = useState(false);
   const [showElective, setShowElective] = useState(false);
@@ -766,6 +768,18 @@ export function WorkoutScreen({ initDataRaw, onLiveActiveChange, onOpenFaq, onOp
         <Button className="action-button" size="l" stretched onClick={closeMiniApp}>
           Открыть в боте
         </Button>
+      </div>
+    );
+  }
+  if (state.phase === "not_ready" && state.status === "continue_in_plan") {
+    return (
+      <div>
+        <p className="screen-message">{STATUS_MESSAGES.continue_in_plan}</p>
+        {onOpenPlans && (
+          <Button className="action-button" size="l" stretched onClick={onOpenPlans}>
+            Продолжить в «Планах»
+          </Button>
+        )}
       </div>
     );
   }

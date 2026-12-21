@@ -86,6 +86,7 @@ from app.domain.rules import TrainingReadiness, check_training_readiness
 from app.domain.session import BlockAssignment, BlockLog
 from app.domain.training_session_v2 import SessionOrigin
 from app.domain.wsf import WsfRankThreshold, calculate_wsf_status
+from app.services.course_continuity import has_active_v56_plan
 from app.services.course_pass import CoursePassService
 from app.services.elective_log import ElectiveLogService, ElectiveUnavailable
 from app.services.onboarding import OnboardingService
@@ -219,8 +220,13 @@ async def hello(
     user = await UserRepository(session).get_by_telegram_id(telegram_id)
     course = _course_fields(user)
     if course:
+        now = datetime.now(UTC)
+        course["course_access"] = (
+            user is not None and user.onboarding_completed_at is not None
+            and SubscriptionService.is_entitled(user, now=now)
+        )
         course["purchase_required"] = user is None or (
-            user.onboarding_completed_at is None and not CoursePassService.has_access_or_reserved(user, now=datetime.now(UTC))
+            user.onboarding_completed_at is None and not CoursePassService.has_access_or_reserved(user, now=now)
         )
     if user is None:
         return HelloResponse(
@@ -782,6 +788,11 @@ async def _resolve_plan_context(
     if not history:
         if user.onboarding_completed_at is None:
             return _PlanContext(status="onboarding_incomplete")
+
+        # Keep the original progression separate. Never create its first WorkoutSet
+        # or accept a stale form when the user has already chosen the V5.6 plan.
+        if await has_active_v56_plan(session, user.id):
+            return _PlanContext(status="continue_in_plan")
 
         baseline = await BaselineRepository(session).get_latest_for_user(user.id)
         baseline_reps = baseline.reps if baseline is not None else 0

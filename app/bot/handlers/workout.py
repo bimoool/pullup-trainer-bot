@@ -1,10 +1,17 @@
 import math
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    WebAppInfo,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import texts
@@ -67,6 +74,7 @@ from app.domain.progression import (
 from app.domain.reports import set_close_summary
 from app.domain.rules import TrainingReadiness, check_training_readiness
 from app.domain.session import BlockLog
+from app.services.course_continuity import has_active_v56_plan
 from app.services.plan_spacing import MainSpacingService, gap_readiness
 from app.services.program_access import ProgramAccessService
 from app.services.subscription import SubscriptionService
@@ -147,6 +155,19 @@ async def handle_end_cycle_confirm(callback: CallbackQuery, state: FSMContext, s
     await callback.answer()
 
 
+async def _open_existing_plan(callback: CallbackQuery) -> None:
+    keyboard = None
+    if settings.mini_app_url and callback.message.chat.type == "private":
+        url = urlsplit(settings.mini_app_url)
+        query = [(key, value) for key, value in parse_qsl(url.query, keep_blank_values=True) if key != "tab"]
+        query.append(("tab", "plans"))
+        link = WebAppInfo(url=url._replace(query=urlencode(query)).geturl())
+        button = InlineKeyboardButton(text="Продолжить в «Планах»", web_app=link)
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[button]])
+    await callback.message.answer(texts.CONTINUE_IN_PLAN, reply_markup=keyboard)
+    await callback.answer()
+
+
 @router.callback_query(F.data == "show_plan")
 async def handle_show_plan(callback: CallbackQuery, session: AsyncSession) -> None:
     """Посмотреть текущий план, не начиная тренировку. Снаряд показывается
@@ -158,6 +179,10 @@ async def handle_show_plan(callback: CallbackQuery, session: AsyncSession) -> No
         return
 
     workouts = WorkoutRepository(session)
+    history = await workouts.list_for_user(user.id)
+    if not history and await has_active_v56_plan(session, user.id):
+        await _open_existing_plan(callback)
+        return
     is_admin = settings.is_admin(callback.from_user.id)
     target_a_state, target_b_state = await workouts.resolve_next_targets(
         user.id, bypass_transition_wait=is_admin,
@@ -168,7 +193,7 @@ async def handle_show_plan(callback: CallbackQuery, session: AsyncSession) -> No
     equipment_b, equipment_value_b = target_b_state.equipment_type, target_b_state.equipment_value
     plan_text = texts.CURRENT_PLAN
 
-    if not await workouts.list_for_user(user.id):
+    if not history:
         # Ещё ни разу не тренировавшемуся пользователю resolve_next_targets
         # отдаёт голый плейсхолдер (VOLUME_BLOCK.base_target, снаряд —
         # BAND флэтом, см. _resolve_next_state) — это НЕ рекомендация,
@@ -270,6 +295,9 @@ async def handle_start_workout(callback: CallbackQuery, state: FSMContext, sessi
             await callback.message.answer(message_text, reply_markup=keyboard)
             await callback.answer()
             return
+    if not history and await has_active_v56_plan(session, user.id):
+        await _open_existing_plan(callback)
+        return
     if history:
         user_for_gap = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
         readiness = (

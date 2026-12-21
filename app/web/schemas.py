@@ -17,6 +17,7 @@ class HelloResponse(BaseModel):
     is_onboarded=True) — см. app/web/routes.py::hello."""
 
     paid_course: bool = False
+    course_access: bool = False
     purchase_required: bool = False
     price_stars: int | None = None
     bot_url: str | None = None
