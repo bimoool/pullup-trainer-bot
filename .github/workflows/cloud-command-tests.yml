@@ -13,6 +13,7 @@ on:
       - .github/workflows/controller-recovery.yml
       - deploy/server-control.py
       - deploy/prod-guarded-dispatch.sh
+      - deploy/deploy-staging-guarded-run.sh
       - deploy/install-server-control.py
       - tools/server_control_client.py
       - tools/tests/test_server_control*.py

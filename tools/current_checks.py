@@ -71,6 +71,53 @@ def pages(api, path, field):
     raise CheckRefused("evidence pagination limit")
 
 
+def verify_carried_success(named, current, check, history, run):
+    """Prove a partial rerun copied an actual success, using both GitHub snapshots."""
+    archived = {
+        f"https://api.github.com/repos/{REPO}/check-runs/{row['id']}": row
+        for row in history
+        if row.get("name") == check["name"] and row.get("check_suite") == check["check_suite"]
+    }
+    require(
+        current["run_attempt"] == run["run_attempt"]
+        and len(archived) == len(named)
+        and isinstance(current.get("steps"), list)
+        and current["steps"],
+        "incomplete carried job history",
+    )
+    fields = ("name", "head_sha", "status", "conclusion", "started_at", "completed_at")
+    saw_original = False
+    for job in sorted(named, key=lambda j: j["run_attempt"]):
+        link = job.get("check_run_url")
+        evidence = archived.pop(link, None) if isinstance(link, str) else None
+        url = f"https://github.com/{REPO}/actions/runs/{run['id']}/job/{job['id']}"
+        require(
+            evidence is not None
+            and evidence.get("details_url") == job.get("html_url") == url
+            and isinstance(evidence.get("app"), dict)
+            and evidence["app"].get("id") == ACTIONS_APP_ID
+            and evidence["app"].get("slug") == "github-actions"
+            and job.get("run_id") == run["id"]
+            and job.get("head_sha") == check["head_sha"]
+            and all(evidence.get(k) == job.get(k) for k in fields),
+            "carried job evidence mismatch",
+        )
+        started = timestamp(job.get("started_at"))
+        if started < timestamp(check["started_at"]) and not saw_original:
+            continue  # An earlier, superseded execution, not a copy.
+        created = timestamp(job.get("created_at"))
+        require(
+            all(job.get(k) == check[k] for k in fields)
+            and job.get("steps") == current["steps"]
+            and (
+                created > timestamp(check["completed_at"]) if saw_original else created <= started
+            ),
+            "unverified carried job",
+        )
+        saw_original = True
+    require(saw_original, "missing original execution")
+
+
 def current_checks(api, sha):
     require(re.fullmatch("[0-9a-f]{40}", sha) is not None, "invalid candidate SHA")
     checks = pages(api, f"commits/{sha}/check-runs?filter=latest", "check_runs")
@@ -174,16 +221,19 @@ def current_checks(api, sha):
                 "check/job completion time mismatch",
             )
         key = (app["id"], run["workflow_id"], name)
-        groups.setdefault(key, []).append((started, run_id, job["run_attempt"], check, run["path"]))
+        groups.setdefault(key, []).append(
+            (started, run_id, job["run_attempt"], check, run["path"], job)
+        )
 
     selected = list(foreign)
+    history = None
     for key, records in groups.items():
         attempts = {(r[1], r[2]) for r in records}
         require(len(attempts) == len(records), "ambiguous duplicate jobs in one context/attempt")
         times = {r[0] for r in records}
         require(len(times) == len(records), "ambiguous execution ordering")
         current = max(records, key=lambda r: r[0])
-        known_checks = {r[3]["id"] for r in records}
+        known_jobs = {(r[1], r[5]["id"]) for r in records}
         # A rerun of an older run can execute later than a newly created run. Inspect
         # actual job attempts, not run_number/run ID or the run's original created_at.
         for run_id in {r[1] for r in records}:
@@ -192,15 +242,32 @@ def current_checks(api, sha):
                 len({job.get("run_attempt") for job in named}) == len(named),
                 "ambiguous jobs in workflow attempt",
             )
+            require(
+                all(
+                    positive(j.get("run_attempt"))
+                    and j["run_attempt"] <= runs[run_id]["run_attempt"]
+                    for j in named
+                ),
+                "invalid job attempt",
+            )
+            # Partial reruns can issue new job/check IDs created *after* the
+            # recorded execution ended. Only accept proven copies of success.
+            latest = current[5]
+            if (
+                run_id == current[1]
+                and latest["status"] == "completed"
+                and latest["conclusion"] == "success"
+                and "created_at" in latest
+                and timestamp(latest["created_at"]) > timestamp(latest["completed_at"])
+            ):
+                if history is None:
+                    history = pages(api, f"commits/{sha}/check-runs?filter=all", "check_runs")
+                verify_carried_success(named, latest, current[3], history, runs[run_id])
+                continue
             for job in named:
-                if job.get("name") != key[2]:
-                    continue
-                started = timestamp(job.get("started_at"))
-                if started >= current[0]:
-                    require(isinstance(job.get("check_run_url"), str), "missing job check URL")
-                    linked = check_route.fullmatch(job["check_run_url"])
+                if timestamp(job.get("started_at")) >= current[0]:
                     require(
-                        linked is not None and int(linked[1]) in known_checks,
+                        (run_id, job["id"]) in known_jobs,
                         "new job attempt has no check evidence",
                     )
         selected.append((current[3], current[4]))

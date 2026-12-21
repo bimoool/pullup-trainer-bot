@@ -79,7 +79,7 @@ def command(body):
             },
         )
     control = re.fullmatch(
-        r"/pullup server-(readiness|prepare|restore|receipt|adopt-runner) ([0-9a-f]{40})(?: (ops-[1-9][0-9]{0,19}))?",
+        r"/pullup server-(readiness|prepare|restore|receipt|adopt-runner|adopt-staging-runner) ([0-9a-f]{40})(?: (ops-[1-9][0-9]{0,19}))?",
         body,
     )
     if control:
@@ -261,10 +261,14 @@ def release_gates(api, operation, sha, inputs):
             incident.no_redelivery(rows, require)
         return
     if operation.startswith("server-"):
-        if operation == "server-adopt-controller":
+        if operation in {"server-adopt-controller", "server-adopt-staging-runner"}:
+            from controller_control_client import Refused as ControllerRefused
             from controller_control_client import adoption_gates
 
-            adoption_gates(api, sha)
+            try:
+                adoption_gates(api, sha)
+            except (CheckRefused, ControllerRefused) as exc:
+                raise Refused("adoption requires approved main tree and checks") from exc
             return
         if operation not in {"server-readiness", "server-receipt"}:
             green_checks(api, sha)
@@ -376,7 +380,12 @@ def authorize(event, runtime, api):
         require(
             runtime.get("run_attempt") == "1", "first rollback-check dispatcher attempt required"
         )
-    if operation in {"rollback-r1-apply", "server-adopt-runner", "server-adopt-controller"}:
+    if operation in {
+        "rollback-r1-apply",
+        "server-adopt-runner",
+        "server-adopt-controller",
+        "server-adopt-staging-runner",
+    }:
         require(runtime.get("run_attempt") == "1", "first dispatcher attempt required")
         r1.original_comment(live_comment, owner, number, comment["body"], require)
         require(live_comment.get("id") == comment["id"], "live comment identity")

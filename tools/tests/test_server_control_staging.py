@@ -83,7 +83,9 @@ class StagingAttestationTests(unittest.TestCase):
             patch.object(t, "STAGING_ROOT_UID", self.root_uid, create=True),
             patch(
                 "pwd.getpwnam",
-                return_value=SimpleNamespace(pw_uid=self.deploy_uid, pw_dir="/home/deploy"),
+                return_value=SimpleNamespace(
+                    pw_uid=self.deploy_uid, pw_gid=os.getgid(), pw_dir="/home/deploy"
+                ),
             ),
         ):
             yield
@@ -167,7 +169,7 @@ class StagingAttestationTests(unittest.TestCase):
     def test_fixed_deploy_identity_must_be_known_nonroot_and_have_expected_home(self):
         for owner in [
             SimpleNamespace(pw_uid=0, pw_dir="/home/deploy"),
-            SimpleNamespace(pw_uid=self.deploy_uid, pw_dir="/tmp/untrusted"),
+            SimpleNamespace(pw_uid=self.deploy_uid, pw_gid=os.getgid(), pw_dir="/tmp/untrusted"),
             SimpleNamespace(pw_uid=self.deploy_uid + 1, pw_dir="/home/deploy"),
         ]:
             with (
@@ -387,6 +389,201 @@ class StagingAttestationTests(unittest.TestCase):
             self.assertEqual(
                 c.safe_receipt(json.dumps(receipt).encode(), self.sha, "ops-10"), receipt
             )
+
+
+class StagingAdoptionTests(unittest.TestCase):
+    setUp = StagingAttestationTests.setUp
+    set_deploy_owner = StagingAttestationTests.set_deploy_owner
+    git = StagingAttestationTests.git
+    observation_environment = StagingAttestationTests.observation_environment
+
+    def candidate(self, data, mode=0o755):
+        path = self.repo / "deploy" / self.runner.name
+        path.write_bytes(data)
+        path.chmod(mode)
+        self.git("add", ".")
+        self.git("commit", "-qm", "Synthetic staging release")
+        self.sha = self.git("rev-parse", "HEAD").decode().strip()
+        self.git("update-ref", "refs/remotes/origin/main", self.sha)
+
+    @contextmanager
+    def installation(self):
+        ledger = self.root / "ledger"
+        ledger.mkdir(mode=0o700, exist_ok=True)
+        lock = self.deploy / ".deploy-staging.lock"
+        lock.touch(mode=0o600)
+        self.set_deploy_owner(lock)
+        for name in [".prod-actions.lock", ".prod-guarded.lock"]:
+            (self.root / name).touch(mode=0o600)
+        fixed = t.command
+
+        def offline(args, **kwargs):
+            if args[:3] == ["git", "-C", str(self.repo)]:
+                if args[3:] == ["remote", "get-url", "origin"]:
+                    return b"https://github.com/bimoool/pullup-trainer-bot.git"
+                if args[3] == "fetch":
+                    self.assertEqual(args[-2:], ["origin", "main:refs/remotes/origin/main"])
+                    return b""
+            return fixed(args, **kwargs)
+
+        with (
+            self.observation_environment(),
+            patch.object(t, "BACKUPS", self.root),
+            patch.object(t, "LEDGER", ledger),
+            patch.object(t, "STAGING_LOCK", lock),
+            patch.object(t, "BUNDLE_RELEASES", self.binary.parent),
+            patch.object(t, "INITIAL_STAGING_HASH", hashlib.sha256(self.blob).hexdigest()),
+            patch.object(t, "command", side_effect=offline),
+            patch.object(t, "no_other_operations"),
+        ):
+            yield ledger
+
+    def adopt(self, operation="ops-101", action="adopt-staging-runner"):
+        args = t.parse_args([action, self.sha, operation])
+        if self.root_uid:
+            with patch.object(t, "require_root"):
+                return t.execute(*args)
+        return t.execute(*args)
+
+    def test_exact_promotion_backup_no_execution_and_retry_reads_receipt(self):
+        sentinel = self.root / "must-not-run"
+        target = f"#!/bin/bash\ntouch '{sentinel}'\n".encode()
+        self.candidate(target)
+        with self.installation() as ledger:
+            result = self.adopt()
+            self.assertEqual(result["state"], "VERIFIED", result)
+            self.assertTrue(result["facts"]["staging_runner_attestation"]["match"])
+            self.assertEqual(c.safe_receipt(json.dumps(result), self.sha, "ops-101"), result)
+            self.assertEqual(self.runner.read_bytes(), target)
+            backup = ledger / "ops-101.staging-before"
+            self.assertEqual(backup.read_bytes(), self.blob)
+            self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.runner.stat().st_uid, self.deploy_uid)
+            self.assertEqual(self.runner.stat().st_mode & 0o777, 0o755)
+            before = self.runner.stat().st_ino
+            self.assertEqual(self.adopt(), result)
+            self.assertEqual(self.runner.stat().st_ino, before)
+            self.assertFalse(sentinel.exists())
+            self.candidate(b"#!/bin/bash\nexit 42\n")
+            self.assertEqual(self.adopt("ops-102")["state"], "VERIFIED")
+            self.assertEqual((ledger / "ops-102.staging-before").read_bytes(), target)
+
+    def test_unknown_content_bad_mode_and_link_refuse_without_replacement(self):
+        self.candidate(b"#!/bin/bash\nexit 0\n")
+        with self.installation() as ledger:
+            self.runner.write_bytes(b"unknown")
+            self.assertEqual(self.adopt()["state"], "BLOCKED")
+            self.assertEqual(self.runner.read_bytes(), b"unknown")
+            self.runner.write_bytes(self.blob)
+            self.runner.chmod(0o700)
+            self.assertEqual(self.adopt("ops-102")["state"], "BLOCKED")
+            self.assertEqual(self.runner.stat().st_mode & 0o777, 0o700)
+            self.runner.chmod(0o755)
+            self.runner.rename(self.deploy / "target")
+            self.runner.symlink_to("target")
+            self.assertEqual(self.adopt("ops-103")["state"], "BLOCKED")
+            self.assertTrue(self.runner.is_symlink())
+            self.assertFalse(list(ledger.glob("*.staging-before")))
+
+    def test_same_content_verifies_without_writing_or_creating_backup(self):
+        self.candidate(self.blob)
+        inode = self.runner.stat().st_ino
+        with self.installation() as ledger, patch.object(t, "publish_staging") as publish:
+            result = self.adopt()
+            self.assertEqual(result["state"], "VERIFIED")
+            self.assertEqual(inode, self.runner.stat().st_ino)
+            self.assertFalse(list(ledger.glob("*.staging-before")))
+            publish.assert_not_called()
+            for value in [int("1" * 64), "bad", None]:
+                result["facts"]["previous_sha256"] = value
+                with self.assertRaises(c.Refused):
+                    c.safe_receipt(json.dumps(result), self.sha, "ops-101")
+
+    def test_interrupted_publication_refuses_unknown_backup(self):
+        self.candidate(b"#!/bin/bash\nexit 0\n")
+        with self.installation() as ledger:
+            with (
+                patch.object(t, "staging_runner_attestation", side_effect=KeyboardInterrupt),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                self.adopt()
+            (ledger / "ops-101.staging-before").write_bytes(b"unknown")
+            self.assertEqual(self.adopt(action="receipt")["state"], "RUNNING")
+            self.assertEqual(self.adopt("ops-102")["state"], "BLOCKED")
+
+    def test_interruption_after_publish_receipt_reconciles_without_installing_again(self):
+        target = b"#!/bin/bash\nexit 0\n"
+        self.candidate(target)
+        with self.installation() as ledger:
+            with (
+                patch.object(t, "staging_runner_attestation", side_effect=KeyboardInterrupt),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                self.adopt()
+            self.assertEqual(self.runner.read_bytes(), target)
+            inode = self.runner.stat().st_ino
+            with patch.object(t, "publish_staging") as publish:
+                self.assertEqual(self.adopt()["state"], "RUNNING")
+                reconciled = self.adopt(action="receipt")
+                self.assertEqual(reconciled["state"], "VERIFIED")
+                self.assertEqual(self.adopt(), reconciled)
+                self.assertEqual(self.adopt(action="receipt"), reconciled)
+                publish.assert_not_called()
+            self.assertEqual(self.runner.stat().st_ino, inode)
+            self.assertEqual((ledger / "ops-101.staging-before").read_bytes(), self.blob)
+
+    def test_interruption_before_publish_rejects_replay_but_allows_new_owner_request(self):
+        self.candidate(b"#!/bin/bash\nexit 0\n")
+        with self.installation(), patch.object(t, "publish_staging", side_effect=OSError):
+            self.assertEqual(self.adopt()["state"], "FAILED")
+            self.assertEqual(self.adopt(action="receipt")["state"], "BLOCKED")
+            self.assertEqual(self.adopt()["state"], "BLOCKED")
+            self.assertEqual(self.runner.read_bytes(), self.blob)
+        with self.installation():
+            self.assertEqual(self.adopt("ops-102")["state"], "VERIFIED")
+
+    def test_unknown_content_after_interruption_never_reconciles_as_success(self):
+        self.candidate(b"#!/bin/bash\nexit 0\n")
+        with (
+            self.installation(),
+            patch.object(t, "publish_staging", side_effect=OSError) as publish,
+        ):
+            self.assertEqual(self.adopt()["state"], "FAILED")
+            self.runner.write_bytes(b"unknown")
+            self.assertNotEqual(self.adopt(action="receipt")["state"], "VERIFIED")
+            self.assertEqual(self.adopt("ops-102")["state"], "BLOCKED")
+            publish.assert_called_once()
+            self.assertEqual(self.runner.read_bytes(), b"unknown")
+
+    def test_busy_or_swapped_lock_refuses_before_writing(self):
+        self.candidate(b"#!/bin/bash\nexit 0\n")
+        with self.installation() as ledger:
+            with patch.object(t, "acquire_existing", side_effect=t.Refused("BUSY")):
+                self.assertEqual(self.adopt()["error"], "BUSY")
+            source = t.staging_source
+
+            def swap_lock(sha):
+                t.STAGING_LOCK.rename(self.deploy / "original-lock")
+                t.STAGING_LOCK.touch(mode=0o600)
+                return source(sha)
+
+            with patch.object(t, "staging_source", side_effect=swap_lock):
+                self.assertEqual(self.adopt("ops-102")["error"], "STAGING_LOCK")
+            self.assertFalse(list(ledger.glob("*.staging-before")))
+            self.assertEqual(self.runner.read_bytes(), self.blob)
+
+    def test_wrong_tree_wrong_git_mode_and_malformed_shell_refused(self):
+        old = self.sha
+        self.candidate(b"#!/bin/bash\nexit 1\n")
+        self.git("update-ref", "refs/remotes/origin/main", old)
+        with self.installation() as ledger:
+            self.assertEqual(self.adopt()["error"], "TRUSTED_MAIN_TREE")
+            self.candidate(b"#!/bin/bash\nexit 2\n", 0o644)
+            self.assertEqual(self.adopt("ops-102")["state"], "BLOCKED")
+            self.candidate(b"#!/bin/bash\nif then\n")
+            self.assertEqual(self.adopt("ops-103")["state"], "BLOCKED")
+            self.assertEqual(self.runner.read_bytes(), self.blob)
+            self.assertFalse(list(ledger.glob("*.staging-before")))
 
 
 if __name__ == "__main__":

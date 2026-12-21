@@ -29,7 +29,7 @@ class ControlAPI(API):
 
 
 class ClientTests(unittest.TestCase):
-    def fixture(self):
+    def fixture(self, action="adopt-runner"):
         a = ControlAPI()
         a.event["comment"]["body"] = f"/pullup server-readiness {SHA}"
         a.event["comment"]["issue_url"] = f"https://api.github.com/repos/{c.REPO}/issues/400"
@@ -106,14 +106,16 @@ class ClientTests(unittest.TestCase):
 
 
 class AdoptionClientTests(unittest.TestCase):
-    def fixture(self):
+    def fixture(self, action="adopt-runner"):
 
         from tools.tests.check_fixtures import CheckAPI
         from tools.tests.test_rollback_r1_recovery import HEAD, RecoveryAPI
 
         a = RecoveryAPI()
         checks = CheckAPI()
-        a.event["comment"]["body"] = f"/pullup server-adopt-runner {SHA}"
+        if action == "adopt-staging-runner":
+            checks.add("authorization", run_id=108, job_id=1008, workflow="cloud-command-tests.yml")
+        a.event["comment"]["body"] = f"/pullup server-{action} {SHA}"
         a.runs[500] = {
             "id": 500,
             "path": ".github/workflows/cloud-command-dispatch.yml",
@@ -163,7 +165,7 @@ class AdoptionClientTests(unittest.TestCase):
             "GITHUB_RUN_ATTEMPT": "1",
             "GITHUB_RUN_ID": "600",
             "GITHUB_SHA": HEAD,
-            "OPERATION": "adopt-runner",
+            "OPERATION": action,
             "CANDIDATE_SHA": SHA,
             "OPERATION_ID": "ops-10",
             "PR_NUMBER": "400",
@@ -189,3 +191,17 @@ class AdoptionClientTests(unittest.TestCase):
                 a.runs[600][case]["id"] = 1
             with self.subTest(case=case), self.assertRaises(c.Refused):
                 c.authorize(api, env)
+
+    def test_staging_adoption_needs_separate_owner_action_and_authorization(self):
+        action = "adopt-staging-runner"
+        a, checks, api, env = self.fixture(action)
+        self.assertEqual(c.authorize(api, env), (400, action, SHA, "ops-10"))
+        with self.assertRaises(c.Refused):
+            c.authorize(api, dict(env, GITHUB_RUN_ATTEMPT="2"))
+        a.event["comment"]["updated_at"] += "edited"
+        with self.assertRaises(c.Refused):
+            c.authorize(api, env)
+        a.event["comment"]["updated_at"] = a.event["comment"]["created_at"]
+        checks.checks[-1]["conclusion"] = "failure"
+        with self.assertRaises(c.Refused):
+            c.authorize(api, env)
