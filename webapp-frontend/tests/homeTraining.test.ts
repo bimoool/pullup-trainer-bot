@@ -85,3 +85,12 @@ test("formatAvailableFrom: календарная дата без сдвига �
   assert.equal(formatAvailableFrom(null), null);
   assert.equal(formatAvailableFrom("мусор"), null);
 });
+
+test("подтягивания с Главной учитывают отдых именно своего курса, даже когда другой курс доступен", () => {
+  const data = plan([
+    item(1, 1, "available", { program_inclusion_id: 14, spacing_group: null }),
+    item(2, 1, "too_early", { available_from: "2026-10-24" }),
+  ], { inclusions: [{ ...inclusion(13), program_id: 27 }, { ...inclusion(14), program_id: 28 }] });
+  assert.deepEqual(pickHomeTraining(data, "2026-10-21", 27), { kind: "wait", availableFrom: "2026-10-24" });
+  assert.deepEqual(pickHomeTraining(data, "2026-10-21", 99), { kind: "none" });
+});

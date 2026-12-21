@@ -13,6 +13,7 @@ export interface HelloResponse {
   name: string;
   onboarding_step: OnboardingStep;
   paid_course?: boolean;
+  course_access?: boolean;
   purchase_required?: boolean;
   activation_deadline_at?: string | null;
   readiness_status: string | null;

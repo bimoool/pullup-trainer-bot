@@ -146,7 +146,8 @@ type WorkoutOrigin = { tab: "home" | "plans"; workoutId: number; fromJournal?: b
 
 export function App() {
   const [state, setState] = useState<LoadState>({ status: "loading" });
-  const [tab, setTab] = useState<Tab>("home");
+  // Only the bot's plan shortcut is supported. A URL cannot select a hidden tab or skip onboarding.
+  const [tab, setTab] = useState<Tab>(() => new URLSearchParams(window.location.search).get("tab") === "plans" ? "plans" : "home");
   // «+» на Главной → «Записать в журнал» (#263): счётчик запросов, 0 — шторку не открывать.
   const [journalLogRequest, setJournalLogRequest] = useState(0);
   // «Записать» на Workout Detail: тренировка, которой предзаполняется форма записи.
@@ -517,12 +518,13 @@ export function App() {
           startStep={state.data.onboarding_step}
           paidCourse={state.data.paid_course}
           activationDeadline={state.data.activation_deadline_at}
-          onComplete={() => void refetchHello(state.initDataRaw)}
+          onComplete={() => { setTab("home"); void refetchHello(state.initDataRaw); }}
         />
       )}
       {isOnboarded && tab === "home" && (
         <HomeScreen
           initDataRaw={state.initDataRaw}
+          courseAccess={state.data.paid_course === true && state.data.course_access === true}
           onOpenPlans={() => setTab("plans")}
           onStartSession={(planItemIds, options) => setV2Session({ planItemIds, ...options })}
           onOpenJournalLog={() => { setJournalRestore(null); setJournalLogWorkoutId(null); setJournalLogRequest((value) => value + 1); setTab("journal"); }}
@@ -551,6 +553,7 @@ export function App() {
           onLiveActiveChange={setLiveWorkoutActive}
           onOpenFaq={() => openFaq("workout")}
           onOpenWarmup={() => setTab("warmup")}
+          onOpenPlans={() => setTab("plans")}
         />
       )}
       {isOnboarded && tab === "journal" && <HistoryScreen key={journalLogRequest} initDataRaw={state.initDataRaw} logRequest={journalLogRequest} logWorkoutId={journalLogWorkoutId} restore={journalRestore} onLogBack={logOrigin !== null ? backFromLogToWorkout : undefined} onOpenWorkout={(workoutId, restore) => { setJournalRestore(restore); setHomeWorkoutId(workoutId); setTab("home"); }} />}

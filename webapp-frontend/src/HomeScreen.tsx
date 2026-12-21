@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import {
   createProgramInclusion, fetchPlan, fetchPrograms, listFavorites, listSystemWorkouts, listWorkouts,
-  type FavoriteV2, type ProgramResponseV2, type WorkoutResponseV2,
+  type FavoriteV2, type ProgramResponseV2, type TrainingPlanResponseV2, type WorkoutResponseV2,
 } from "./apiV2";
 import { AddToPlanScreen } from "./AddToPlanScreen";
 import { CategoryGlyph } from "./CategoryGlyph";
@@ -28,6 +28,7 @@ import { firstPrescriptionDescription } from "./prescriptionFormat";
 
 type Props = {
   initDataRaw: string;
+  courseAccess: boolean;
   /** После «Добавить в план» из карточки Workout — переход на вкладку «Планы»
    * (тот же результат, что у добавления из «Планов»). */
   onOpenPlans: () => void;
@@ -71,12 +72,16 @@ type CatalogState =
 type PlanState =
   | { phase: "loading" }
   | { phase: "error"; message: string }
-  | { phase: "ready"; includedProgramIds: Set<number>; hasPlanItems: boolean; training: HomeTraining };
+  | { phase: "ready"; includedProgramIds: Set<number>; hasPlanItems: boolean; data: TrainingPlanResponseV2 | null };
 
-type AddState = { phase: "idle" } | { phase: "adding"; programId: number } | { phase: "error"; message: string };
+type AddState =
+  | { phase: "idle" }
+  | { phase: "adding"; programId: number }
+  | { phase: "error"; programId: number; message: string };
 
 /** Прямой вход в тренировку с Главной: «Начать» ведёт в тот же поток, что и на «Планах». */
-function HomeTrainingCard({ training, onStart, onOpenPlans }: {
+function HomeTrainingCard({ training, courseInPlan, onStart, onOpenPlans }: {
+  courseInPlan: boolean;
   training: HomeTraining; onStart: (planItemIds: number[], title: string) => void; onOpenPlans: () => void;
 }) {
   if (training.kind === "start") {
@@ -84,12 +89,22 @@ function HomeTrainingCard({ training, onStart, onOpenPlans }: {
       <div className="home-group" data-testid="home-training">
         <Button className="action-button vs-primary" size="l" stretched data-testid="home-training-start"
           onClick={() => onStart(training.planItemIds, training.title)}>
-          Начать тренировку
+          {courseInPlan ? "Продолжить подтягивания" : "Начать тренировку"}
         </Button>
       </div>
     );
   }
   const from = training.kind === "wait" ? formatAvailableFrom(training.availableFrom) : null;
+  if (courseInPlan && from === null) {
+    // Includes completed weeks and pending assessments. Neither implies a rest day.
+    return (
+      <div className="home-group">
+        <Button className="action-button vs-primary" size="l" stretched onClick={onOpenPlans}>
+          Продолжить в плане
+        </Button>
+      </div>
+    );
+  }
   return (
     <div className="home-group" data-testid="home-training-wait">
       <p className="screen-message">Сегодня отдых между тренировками{from !== null ? ` — следующая с ${from}` : ""}.</p>
@@ -126,7 +141,7 @@ function HomeQuickSheet({ onClose, onCreate, onToday, onLog }: {
  * кнопка "Начать тренировку") на "Планах" (DashboardScreen.tsx).
  */
 export function HomeScreen({
-  initDataRaw, onOpenPlans, onStartSession, onOpenJournalLog, onStartWorkout, onLogWorkout,
+  initDataRaw, courseAccess, onOpenPlans, onStartSession, onOpenJournalLog, onStartWorkout, onLogWorkout,
   initialWorkoutId = null, onInitialWorkoutShown, initialWorkoutFromJournal = true, onExitInitialWorkout,
 }: Props) {
   const [catalog, setCatalog] = useState<CatalogState>({ phase: "loading" });
@@ -250,6 +265,16 @@ export function HomeScreen({
   const noPlan = plan.phase === "ready" && plan.includedProgramIds.size === 0 && !plan.hasPlanItems;
   const hasCourses = catalog.phase === "ready" && catalog.programs.length > 0;
 
+  // Only offer the shortcut when the catalogue identifies one unambiguous course.
+  const courses = courseAccess && catalog.phase === "ready" ? catalog.programs.filter(
+    (p) => p.category === "pull_ups" && p.progression_strategy_type === "step" && p.structure_type === "recurring",
+  ) : [];
+  const courseId = courses.length === 1 ? courses[0].id : undefined;
+  const courseInPlan = courseId !== undefined && plan.phase === "ready" && plan.includedProgramIds.has(courseId);
+  const training = plan.phase === "ready"
+    ? pickHomeTraining(plan.data, localToday(), courseInPlan ? courseId : undefined)
+    : null;
+
   function runPromo(kind: PromoKind) {
     if (kind === "plan" && noPlan) {
       if (hasCourses) {
@@ -300,7 +325,7 @@ export function HomeScreen({
             phase: "ready",
             includedProgramIds: new Set((data?.program_inclusions ?? []).filter((i) => i.is_active).map((i) => i.program_id)),
             hasPlanItems: (data?.plan_items ?? []).length > 0,
-            training: pickHomeTraining(data, localToday()),
+            data,
           });
         }
       })
@@ -332,7 +357,14 @@ export function HomeScreen({
       );
       setAddState({ phase: "idle" });
     } catch (error) {
-      setAddState({ phase: "error", message: error instanceof Error ? error.message : String(error) });
+      setAddState({ phase: "error", programId, message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      // A lost response can still mean the server added the course. Read the
+      // current plan before offering another attempt or the next session.
+      if (programId === courseId) {
+        setPlan({ phase: "loading" });
+        setPlanReloadKey((key) => key + 1);
+      }
     }
   }
 
@@ -427,7 +459,7 @@ export function HomeScreen({
           planError={plan.phase === "error" ? plan.message : null}
           onReloadPlan={() => setPlanReloadKey((key) => key + 1)}
           adding={adding}
-          addError={addState.phase === "error" ? addState.message : null}
+          addError={addState.phase === "error" && addState.programId === program.id && included === false ? addState.message : null}
           onAdd={() => void handleAddToPlan(program.id)}
           onBack={closeProgramDetail}
         />
@@ -508,9 +540,21 @@ export function HomeScreen({
           <Button size="s" mode="outline" onClick={() => setPlanReloadKey((key) => key + 1)}>Повторить загрузку плана</Button>
         </div>
       )}
-      {plan.phase === "ready" && plan.training.kind !== "none" && (
+      {plan.phase === "ready" && courseId !== undefined && !courseInPlan && (
+        <div className="home-group">
+          <button type="button" className="action-button vs-primary" disabled={addState.phase === "adding"}
+            onClick={() => void handleAddToPlan(courseId)}>
+            {addState.phase === "adding" && addState.programId === courseId ? "Добавляю…" : "Добавить подтягивания в план"}
+          </button>
+          {addState.phase === "error" && addState.programId === courseId && (
+            <p className="error-banner" role="alert">Курс ещё не в плане. Попробуй добавить его снова.</p>
+          )}
+        </div>
+      )}
+      {training && (training.kind !== "none" || courseInPlan) && (
         <HomeTrainingCard
-          training={plan.training}
+          training={training}
+          courseInPlan={courseInPlan}
           onStart={(ids, title) => onStartSession(ids, { manual: false, title })}
           onOpenPlans={onOpenPlans}
         />
