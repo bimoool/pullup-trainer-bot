@@ -339,7 +339,7 @@ export function HomeScreen({
     };
   }, [initDataRaw, planReloadKey]);
 
-  async function handleAddToPlan(programId: number) {
+  async function handleAddToPlan(programId: number, options?: { if_absent: true }) {
     // Guard against duplicate in-flight requests (issue #211, HA-3: double-tap
     // protection). Error state intentionally NOT blocked — single intentional
     // click after error clears it and retries (тот же UX-паттерн, что
@@ -349,7 +349,7 @@ export function HomeScreen({
     }
     setAddState({ phase: "adding", programId });
     try {
-      await createProgramInclusion(initDataRaw, programId);
+      await createProgramInclusion(initDataRaw, programId, options);
       setPlan((prev) =>
         prev.phase === "ready"
           ? { ...prev, includedProgramIds: new Set(prev.includedProgramIds).add(programId) }
@@ -543,7 +543,7 @@ export function HomeScreen({
       {plan.phase === "ready" && courseId !== undefined && !courseInPlan && (
         <div className="home-group">
           <button type="button" className="action-button vs-primary" disabled={addState.phase === "adding"}
-            onClick={() => void handleAddToPlan(courseId)}>
+            onClick={() => void handleAddToPlan(courseId, { if_absent: true })}>
             {addState.phase === "adding" && addState.programId === courseId ? "Добавляю…" : "Добавить подтягивания в план"}
           </button>
           {addState.phase === "error" && addState.programId === courseId && (
