@@ -119,3 +119,28 @@ async def test_regular_paywall_link_unaffected_by_test_payment_defaults(
     ]
     [link_button] = [b for row in sent.reply_markup.inline_keyboard for b in row]
     assert "OutSum=990.00" in link_button.url
+
+
+async def test_course_admin_menu_hides_real_diagnostic_invoice(session, user, bot, dispatcher, monkeypatch):
+    _configure_robokassa(monkeypatch)
+    monkeypatch.setattr(settings, "admin_ids", str(user.telegram_id))
+    monkeypatch.setattr(settings, "paid_course_enabled", True)
+    await dispatcher.feed_update(
+        bot, _callback_update(telegram_id=user.telegram_id, data="admin_menu"), session=session,
+    )
+    [menu] = [m for m in bot.session.sent_methods if isinstance(m, SendMessage) and m.text == texts.ADMIN_MENU_HEADER]
+    callbacks = {b.callback_data for row in menu.reply_markup.inline_keyboard for b in row}
+    assert "admin_grants" in callbacks
+    assert "admin_test_payment" not in callbacks
+
+
+async def test_paused_admin_old_button_cannot_create_real_invoice(session, user, bot, dispatcher, monkeypatch):
+    _configure_robokassa(monkeypatch)
+    monkeypatch.setattr(settings, "admin_ids", str(user.telegram_id))
+    monkeypatch.setattr(settings, "paid_course_enabled", True)
+    monkeypatch.setattr(settings, "course_sales_paused", True)
+    await dispatcher.feed_update(
+        bot, _callback_update(telegram_id=user.telegram_id, data="admin_test_payment"), session=session,
+    )
+    assert await PendingPaymentRepository(session).list_pending() == []
+    assert not any(isinstance(m, SendMessage) for m in bot.session.sent_methods)

@@ -711,11 +711,19 @@ async def handle_admin_test_payment(callback: CallbackQuery, session: AsyncSessi
     if not _is_admin(callback.from_user.id):
         await callback.answer(texts.ADMIN_ACCESS_DENIED, show_alert=True)
         return
+    # This legacy diagnostic creates a real order and grants a subscription.
+    # An old inline keyboard must not bypass the pilot or a sales pause.
+    if settings.paid_course_enabled:
+        await callback.answer(texts.LEGACY_SALES_PAUSED, show_alert=True)
+        return
     if not _robokassa_available():
         await callback.answer(texts.ADMIN_TEST_PAYMENT_UNAVAILABLE, show_alert=True)
         return
 
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
+    if user is None or user.paid_course:
+        await callback.answer(texts.LEGACY_SALES_PAUSED, show_alert=True)
+        return
     client = RobokassaClient(
         merchant_login=settings.robokassa_merchant_login,
         password_1=settings.robokassa_password_1,

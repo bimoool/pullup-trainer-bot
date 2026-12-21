@@ -33,4 +33,6 @@ RUN --mount=type=secret,id=proxy_ca \
 # статику относительно своего файла (parents[2] от app/web/main.py).
 COPY --from=frontend-build /frontend/dist ./webapp-frontend/dist
 
+# Both runtime images must preserve pilot and pause checks on a same-schema rollback.
+LABEL io.turnikman.course-sales="1"
 CMD ["uvicorn", "app.web.main:app", "--host", "0.0.0.0", "--port", "8000"]

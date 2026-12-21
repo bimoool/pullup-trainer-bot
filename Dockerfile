@@ -18,4 +18,6 @@ RUN --mount=type=secret,id=proxy_ca \
     && pip install --no-cache-dir --no-deps --no-build-isolation . \
     && pip check
 
+# Both runtime images must preserve pilot and pause checks on a same-schema rollback.
+LABEL io.turnikman.course-sales="1"
 CMD ["python", "-m", "app.main"]

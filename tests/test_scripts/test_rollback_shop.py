@@ -31,7 +31,9 @@ def rollback(tmp_path):
         f"backup={backup}\nbackup_sha256={digest}\nbackup_at=2026-12-15T00:00:00Z\nlegacy_counts=10/20/5/3\n"
     )
 
-    def invoke(kind="R3", *, live=PAID, check=False, **env):
+    def invoke(kind="R3", *, live=PAID, previous=BASE, check=False, **env):
+        if previous != BASE:
+            manifest.write_text(manifest.read_text().replace(f"previous_alembic={BASE}", f"previous_alembic={previous}"))
         sandbox.preset(rev=live, dump_rev=BASE)
         args = ["check"] if check else ["apply", f"ROLLBACK-{kind}-{rid}"]
         return sandbox(kind, str(manifest), *args, script=prod.ROLLBACK, **env)
@@ -53,6 +55,18 @@ def test_shop_inactive_or_absent_is_mandatory_even_for_r1(rollback, env):
     proc, log, state = rollback("R1", live=BASE, **env)
     assert proc.returncode != 0 and "shop" in proc.stderr
     assert prod.idx(log, "stop app web") == -1 and state["running"]["web"]
+
+
+@pytest.mark.parametrize("old_image", ["app", "web"])
+def test_course_r1_rejects_images_predating_the_pilot_and_pause(rollback, old_image):
+    proc, log, state = rollback("R1", previous=PAID, check=True, STUB_LEGACY_IMAGE=old_image)
+    assert proc.returncode != 0 and "course sales" in proc.stderr
+    assert prod.idx(log, "stop app web") == -1 and state["running"]["web"]
+
+
+def test_course_r1_can_return_to_a_compatible_pair(rollback):
+    proc, _, _ = rollback("R1", previous=PAID, check=True)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_shop_appearing_after_stop_blocks_restore(rollback):

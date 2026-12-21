@@ -186,6 +186,8 @@ if args[:2] == ["image", "inspect"]:
     ref = args[-1]
     if ref.startswith("sha256:"):
         if ref in env.get("STUB_MISSING_IMAGES", ""): sys.exit(1)
+        if "io.turnikman.course-sales" in joined:
+            out("<no value>" if ref == "sha256:old-" + env.get("STUB_LEGACY_IMAGE", "") else "1"); sys.exit(0)
         out(ref); sys.exit(0)
     out(st["latest"][ref.rsplit("-", 1)[-1]]); sys.exit(0)
 if args[0] == "tag":

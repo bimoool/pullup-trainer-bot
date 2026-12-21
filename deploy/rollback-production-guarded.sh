@@ -177,6 +177,15 @@ log "live: HEAD=$(git rev-parse HEAD) alembic=$CUR_REV; manifest: previous_sha=$
 if [ "$KIND" = "R1" ]; then
   [ "$CUR_REV" = "$PREV_REV" ] || die "R1 is not valid: alembic_version is $CUR_REV, not $PREV_REV (migrations ran) — use R3"
   [ -z "$(m backfill_started_at)" ] || die "R1 is not valid: the backfill has started (manifest backfill_started_at) — use R3"
+  # Earlier images at the same schema revision could silently reopen sales.
+  # Check the immutable image IDs, independently of the current checkout.
+  if [[ "$CUR_REV" = df7a9c5b3201 || "$CUR_REV" = c9d4e5f6a712 ]]; then
+    for image_id in "$APP_ID" "$WEB_ID"; do
+      sales="$(docker image inspect -f '{{index .Config.Labels "io.turnikman.course-sales"}}' "$image_id")" \
+        || die "R1 refused: cannot verify course sales controls"
+      [ "$sales" = 1 ] || die "R1 refused: previous image lacks course sales controls"
+    done
+  fi
 else
   require_prelaunch_state
   { [ -f "$BACKUP" ] && [ -f "$BACKUP.sha256" ]; } || die "backup $BACKUP or its .sha256 is missing"
