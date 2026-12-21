@@ -228,6 +228,8 @@ async def hello(
         course["purchase_required"] = user is None or (
             user.onboarding_completed_at is None and not CoursePassService.has_access_or_reserved(user, now=now)
         )
+    elif settings.paid_course_enabled:
+        course["legacy_sales_paused"] = True
     if user is None:
         return HelloResponse(
             name=name, onboarding_step="not_registered", readiness_status=None, days_since_last_workout=None,
@@ -1404,6 +1406,12 @@ async def get_subscription(
             status_label=status_label, expires_at=None, has_access=True, price_rub=None,
             price_stars=None, days=0, pricing_text_html=status_label, robokassa_available=False,
         )
+    if not course and settings.paid_course_enabled:
+        return SubscriptionResponse(
+            is_onboarded=user is not None, status=status_value, status_label=status_label,
+            expires_at=expires_at, has_access=has_access, price_rub=None, days=0,
+            pricing_text_html=texts.LEGACY_SALES_PAUSED, robokassa_available=False,
+        )
     if course:
         if user and await payment_pending(session, user.id, now=datetime.now(UTC)):
             course.update(payment_pending=True, can_purchase=False, price_stars=None)
@@ -1485,8 +1493,8 @@ async def pay_subscription(
     user = await UserRepository(session).get_by_telegram_id(init_data.user.id)
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not onboarded")
-    if user.paid_course:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Use Telegram Stars for course access")
+    if settings.paid_course_enabled or user.paid_course:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Legacy payments unavailable")
     if not _robokassa_available():
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Robokassa is not configured")
 
@@ -1506,6 +1514,8 @@ async def get_oferta_pdf() -> FileResponse:
     диска, не дублируется (issue #57, п.2). Публичный, без initData:
     тот же уровень доступа, что у текста PRICING_TEXT в /api/subscription,
     которое тоже отдаётся без проверки подписки/онбординга."""
+    if settings.paid_course_enabled:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Legacy offer unavailable")
     return FileResponse(OFERTA_PDF_PATH, media_type="application/pdf", filename="oferta.pdf")
 
 

@@ -114,6 +114,18 @@ export function SubscriptionScreen({ initDataRaw, onBack, onAccess }: Props) {
   if (onAccess) {
     return <button type="button" className="vs-secondary" onClick={onAccess}>Обновить доступ</button>;
   }
+  if (subscription.price_rub === null) {
+    return (
+      <main>
+        <Button mode="outline" size="s" onClick={onBack}>← Профиль</Button>
+        <h1 className="plan-title">Подписка</h1>
+        <div className="profile-card">
+          <p>{subscription.status_label ?? "Статус подписки недоступен."}</p>
+          <p>{subscription.pricing_text_html}</p>
+        </div>
+      </main>
+    );
+  }
   return (
     <div>
       <Button mode="outline" size="s" onClick={onBack}>

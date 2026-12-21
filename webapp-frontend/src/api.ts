@@ -14,6 +14,7 @@ export interface HelloResponse {
   onboarding_step: OnboardingStep;
   paid_course?: boolean;
   course_access?: boolean;
+  legacy_sales_paused?: boolean;
   purchase_required?: boolean;
   activation_deadline_at?: string | null;
   readiness_status: string | null;

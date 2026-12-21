@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.db.models import Event, SubscriptionSource, User
 from app.db.repositories.events import EventRepository
 from app.db.repositories.grants import GrantRepository
@@ -99,7 +100,7 @@ class StarsService:
         if not self.can_purchase(user, now=now):
             return False
         if self._legacy(user, payload, amount):
-            return not user.paid_course
+            return not settings.paid_course_enabled and not user.paid_course
         if not course_enabled or amount != COURSE_PRICE_XTR:
             return False
         invoice = await self._course_invoice(user, payload, amount)

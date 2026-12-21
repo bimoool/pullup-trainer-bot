@@ -18,6 +18,7 @@ class HelloResponse(BaseModel):
 
     paid_course: bool = False
     course_access: bool = False
+    legacy_sales_paused: bool = False
     purchase_required: bool = False
     price_stars: int | None = None
     bot_url: str | None = None

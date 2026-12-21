@@ -141,8 +141,15 @@ async def handle_pricing_info(callback: CallbackQuery, session: AsyncSession) ->
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
     if user and user.paid_course:
         await show_offers(callback.message, user, session)
-        if settings.course_documents_ready and callback.message.chat.id == user.telegram_id:
+        if (
+            user.course_cohort != "retained" and settings.course_sales_allowed(user.telegram_id)
+            and callback.message.chat.id == user.telegram_id
+        ):
             await callback.message.answer_document(settings.course_offer_url)
+        await callback.answer()
+        return
+    if settings.paid_course_enabled:
+        await callback.message.answer(texts.LEGACY_SALES_PAUSED)
         await callback.answer()
         return
     await callback.message.answer(texts.PRICING_TEXT)

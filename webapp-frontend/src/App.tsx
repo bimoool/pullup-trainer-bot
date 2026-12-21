@@ -561,7 +561,7 @@ export function App() {
       {isOnboarded && tab === "profile" && (
         <ProfileScreen
           initDataRaw={state.initDataRaw}
-          paidCourse={state.data.paid_course}
+          hideLegacyOffer={state.data.paid_course || state.data.legacy_sales_paused}
           onOpenSubscription={() => setTab("subscription")}
           onOpenFaq={() => openFaq("profile")}
         />

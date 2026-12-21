@@ -102,9 +102,10 @@ test("Отмена счёта сохраняет предложение, выд�
   expect(checkout.invoices()).toBe(1);
 });
 
-async function openMemberSubscription(page: Page) {
+async function openMemberSubscription(page: Page, legacyPaused = false) {
   await page.route("**/api/hello", (route) => route.fulfill({ json: {
-    name: "Test", onboarding_step: "done", is_admin: false, paid_course: true, purchase_required: false,
+    name: "Test", onboarding_step: "done", is_admin: false, paid_course: !legacyPaused,
+    legacy_sales_paused: legacyPaused, purchase_required: false,
   } }));
   for (const [path, json] of Object.entries({
     "v2/sessions/live/active": { session: null },
@@ -196,4 +197,17 @@ test("Открытый заказ показывает статус вместо
   await expect(page.getByText(/не плати повторно/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Проверить доступ" })).toBeVisible();
   await expect(page.getByText(/⭐|Условия оплаты|Покупка временно недоступна/)).toHaveCount(0);
+});
+
+test("Участник вне пилота сохраняет доступ без старой кассы и прежней оферты", async ({ page }) => {
+  await page.route("**/api/subscription", (route) => route.fulfill({ json: {
+    is_onboarded: true, paid_course: false, has_access: true, price_rub: null, days: 0,
+    robokassa_available: false, status_label: "Действующая подписка",
+    pricing_text_html: "Помощь с оплатой — /paysupport",
+  } }));
+  await openMemberSubscription(page, true);
+  await expect(page.getByText("Действующая подписка", {exact: true})).toBeVisible();
+  await expect(page.getByText(/paysupport/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Оплатить|Открыть текст оферты/ })).toHaveCount(0);
+  await expect(page.getByText(/Оплата картой|₽|⭐/)).toHaveCount(0);
 });

@@ -187,12 +187,18 @@ async def test_reject_recurring_receipt_for_one_time_course(
 async def test_recurring_renewal_outranks_fsm_and_survives_reply_failure(
     dispatcher, bot, session, user, invoice, monkeypatch
 ):
+    # The recurring agreement predates the cutover. Settlement must still work
+    # after new legacy invoices have been disabled.
+    monkeypatch.setattr(settings, "paid_course_enabled", False)
     callback = make_callback_update(telegram_id=user.telegram_id, data="pay_stars")
     await dispatcher.feed_update(bot, callback, session=session)
     args = invoice.await_args.kwargs
     assert args["subscription_period"] == 30 * 86400
     assert args["prices"][0].amount == 900
     assert args["payload"] == f"subscription:{user.telegram_id}"
+    await dispatcher.feed_update(bot, payment_update(user, args["payload"], amount=900), session=session)
+    assert bot.session.sent_methods[-1].ok
+    monkeypatch.setattr(settings, "paid_course_enabled", True)
     state = dispatcher.fsm.get_context(bot=bot, chat_id=user.telegram_id, user_id=user.telegram_id)
     await state.set_state(ProfileEditStates.waiting_for_weight)
     await session.commit()

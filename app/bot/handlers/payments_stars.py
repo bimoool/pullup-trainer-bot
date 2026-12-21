@@ -116,6 +116,9 @@ async def handle_pay_stars(callback: CallbackQuery, session: AsyncSession) -> No
             return
         await session.commit()
     else:
+        if settings.paid_course_enabled:
+            await callback.answer("Прежний тариф закрыт. Помощь с оплатой — /paysupport.", show_alert=True)
+            return
         link = await callback.bot.create_invoice_link(
             title=texts.STARS_INVOICE_TITLE,
             description=texts.STARS_INVOICE_DESCRIPTION.format(days=SUBSCRIPTION_DAYS),

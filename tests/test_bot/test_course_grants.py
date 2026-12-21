@@ -240,3 +240,19 @@ async def test_pending_applicant_can_still_buy_in_private_chat(session, applican
     [pending] = await feed(applicant.telegram_id, text="/start")
     assert "рассмотрении" in pending.text
     assert pending.reply_markup.inline_keyboard[0][0].callback_data == "course_methods"
+
+
+@pytest.mark.parametrize("approve", [True, False])
+async def test_excluded_applicant_keeps_pending_grant_until_readmitted(
+    applicant, session, monkeypatch, approve
+):
+    now = datetime.now(UTC)
+    grants = GrantService(session)
+    application = await grants.submit(applicant.id, REASON, now=now)
+    monkeypatch.setattr(settings, "course_pilot_ids", "71554")
+    assert await grants.decide(application.id, admin_id=ADMIN, approve=approve, now=now) is None
+    assert application.status == GrantStatus.PENDING and application.reason == REASON
+    assert applicant.pending_days == 0
+    monkeypatch.setattr(settings, "course_pilot_ids", str(applicant.telegram_id))
+    assert await grants.decide(application.id, admin_id=ADMIN, approve=approve, now=now)
+    assert application.status == (GrantStatus.APPROVED if approve else GrantStatus.DECLINED)

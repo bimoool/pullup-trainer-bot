@@ -52,6 +52,7 @@ class GrantService:
             or grant.id != grant_id
             or grant.status != GrantStatus.PENDING
             or user.telegram_id == admin_id
+            or not settings.course_registration_enabled(user.telegram_id)
         ):
             return None
 
