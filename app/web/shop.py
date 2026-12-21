@@ -50,6 +50,7 @@ def _enabled(request: Request) -> None:
     _shop_host(request)
     if (
         not settings.paid_course_enabled
+        or settings.course_sales_paused
         or not settings.course_documents_ready
         or not settings.course_audience_configured
         or not all((

@@ -290,3 +290,19 @@ async def test_course_pilot_does_not_convert_legacy_accounts(shop, session, monk
     preview = await transition_legacy_accounts(session, cutoff=cutoff)
     with pytest.raises(ValueError, match="Full rollout"):
         await transition_legacy_accounts(session, cutoff=cutoff, expected_fingerprint=preview.fingerprint)
+
+
+async def test_emergency_pause_keeps_paid_registration_access_and_status(shop, session, monkeypatch):
+    from tests.test_web.test_subscription import _get_subscription
+
+    body = {"login": login(), "action": "first"}
+    assert (await shop.post("/checkout", json=body)).json()["url"]
+    order, = await PendingPaymentRepository(session).list_pending()
+    monkeypatch.setattr(settings, "course_sales_paused", True)
+    assert (await shop.post("/checkout", json=body)).status_code == 404
+    assert (await UserRepository(session).get_or_register(71556)).paid_course
+    assert not (await _get_subscription(session, 71556)).get("can_purchase")
+    client = FakeRobokassaClient()
+    client.statuses[order.id] = "paid"
+    assert await RobokassaService(session, client).sync_pending_payments(now=datetime.now(UTC)) == 1
+    assert (await shop.post("/status", json={"login": login(), "invoice": str(order.id)})).json()["state"] == "confirmed"

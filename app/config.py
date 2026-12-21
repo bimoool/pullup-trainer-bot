@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     admin_ids: str = ""
     paid_course_enabled: bool = False
+    course_sales_paused: bool = False
     course_pilot_ids: str = ""
     course_seller: str = ""
     course_offer_url: str = ""
@@ -89,7 +90,11 @@ class Settings(BaseSettings):
         )
 
     def course_sales_allowed(self, telegram_id: int) -> bool:
-        return self.course_registration_enabled(telegram_id) and self.course_documents_ready
+        return (
+            not self.course_sales_paused
+            and self.course_registration_enabled(telegram_id)
+            and self.course_documents_ready
+        )
 
     @property
     def admin_id_list(self) -> list[int]:
