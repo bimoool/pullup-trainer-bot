@@ -432,6 +432,8 @@ class MemoryTests(unittest.TestCase):
         self.assertIn("--no-stream", sample.args[0])
         self.assertEqual(sample.args[0][-4:], ids)
         for call in command.call_args_list:
+            # The fixtures contain full IDs even if the client would truncate them.
+            self.assertIn("--no-trunc", call.args[0])
             self.assertLessEqual(call.kwargs["timeout"], 5)
 
     def test_unavailable_is_not_zero_or_a_partial_snapshot(self):
@@ -441,6 +443,8 @@ class MemoryTests(unittest.TestCase):
             [t.Refused("COMMAND_TIMEOUT")],
             [OSError("private marker")],
             [b'--private "app"'],
+            [row.replace(b"a" * 64, b"a" * 12)],
+            [row, sample.replace(b"a" * 64, b"a" * 12)],
             [row + row],
             [row + row.replace(b"a" * 64, b"b" * 64)],
             [row, b""],
