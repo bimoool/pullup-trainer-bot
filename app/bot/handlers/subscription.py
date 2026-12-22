@@ -14,15 +14,6 @@ from app.services.robokassa import RobokassaClient, RobokassaService
 router = Router()
 
 
-def _robokassa_available() -> bool:
-    # password_2 обязателен наравне с password_1 — без него ссылка на
-    # оплату создастся, но воркер никогда не подтвердит платёж (OpStateExt
-    # подписывается именно password_2, см. app/services/robokassa.py).
-    return bool(
-        settings.robokassa_merchant_login and settings.robokassa_password_1 and settings.robokassa_password_2,
-    )
-
-
 async def send_paywall(message: Message, user: User, session: AsyncSession) -> None:
     if user.paid_course:
         await show_offers(message, user, session)
@@ -32,7 +23,7 @@ async def send_paywall(message: Message, user: User, session: AsyncSession) -> N
         return
     await message.answer(
         texts.TRIAL_ENDED.format(price=SUBSCRIPTION_PRICE_RUB, days=SUBSCRIPTION_DAYS),
-        reply_markup=paywall_keyboard(robokassa_available=_robokassa_available()),
+        reply_markup=paywall_keyboard(robokassa_available=settings.robokassa_available),
     )
 
 
@@ -46,7 +37,7 @@ async def send_premium_feature_paywall(message: Message, feature: str, user: Use
         return
     await message.answer(
         texts.PREMIUM_FEATURE_REQUIRED.format(feature=feature, price=SUBSCRIPTION_PRICE_RUB, days=SUBSCRIPTION_DAYS),
-        reply_markup=paywall_keyboard(robokassa_available=_robokassa_available()),
+        reply_markup=paywall_keyboard(robokassa_available=settings.robokassa_available),
     )
 
 
@@ -58,7 +49,7 @@ async def handle_pay_robokassa(callback: CallbackQuery, session: AsyncSession) -
     if settings.paid_course_enabled:
         await callback.answer(texts.LEGACY_SALES_PAUSED, show_alert=True)
         return
-    if not user or user.paid_course or not _robokassa_available():
+    if not user or user.paid_course or not settings.robokassa_available:
         await callback.answer("Текущие условия доступны через /start.", show_alert=True)
         return
     client = RobokassaClient(

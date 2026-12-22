@@ -1,13 +1,13 @@
 from datetime import UTC, datetime
-from pathlib import Path
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, FSInputFile, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.assets import OFERTA_PDF_PATH
 from app.bot import texts
-from app.bot.formatting import calculate_age, format_subscription_status
+from app.bot.formatting import GENDER_LABELS, calculate_age, format_subscription_status
 from app.bot.handlers.sales import show_offers
 from app.bot.handlers.workout import resolve_rest_day_notice
 from app.bot.keyboards import (
@@ -22,7 +22,6 @@ from app.bot.keyboards import (
 )
 from app.bot.timezones import format_timezone_label
 from app.config import settings
-from app.db.models import Gender
 from app.db.repositories.achievements import AchievementRepository
 from app.db.repositories.users import UserRepository
 from app.domain.achievements import ACHIEVEMENT_LABELS, AchievementCode
@@ -33,17 +32,6 @@ from app.services.qa_staging_guard import is_running_staging
 # текущего FSM-состояния, так же как /cancel (см. Часть 3: "выход в меню из
 # любого сценария").
 router = Router()
-
-# Часть app/assets (см. Dockerfile: COPY app ./app) — деплоится вместе с
-# остальным кодом, не раскладывается на сервере вручную. parents[2] от
-# этого файла (app/bot/handlers/menu.py) — корень пакета app/.
-OFERTA_PDF_PATH = Path(__file__).resolve().parents[2] / "assets" / "oferta.pdf"
-
-_GENDER_LABELS = {
-    Gender.MALE: texts.PROFILE_GENDER_MALE,
-    Gender.FEMALE: texts.PROFILE_GENDER_FEMALE,
-}
-
 
 @router.message(F.text == BOTTOM_MENU_WORKOUT)
 async def handle_workout_section(message: Message, state: FSMContext, session: AsyncSession) -> None:
@@ -102,7 +90,7 @@ async def render_profile(message: Message, session: AsyncSession, telegram_id: i
         subscription=format_subscription_status(user),
         weight_kg=user.weight_kg if user.weight_kg is not None else texts.PROFILE_NOT_SET,
         height_cm=user.height_cm if user.height_cm is not None else texts.PROFILE_NOT_SET,
-        gender=_GENDER_LABELS[user.gender] if user.gender is not None else texts.PROFILE_NOT_SET,
+        gender=GENDER_LABELS[user.gender] if user.gender is not None else texts.PROFILE_NOT_SET,
         age=age if age is not None else texts.PROFILE_NOT_SET,
         timezone=format_timezone_label(user.timezone) if user.timezone else texts.PROFILE_NOT_SET,
         coins=user.coins_balance,

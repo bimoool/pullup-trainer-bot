@@ -62,24 +62,48 @@ class Settings(BaseSettings):
     mini_app_url: str = ""
 
     @property
+    def robokassa_polling_configured(self) -> bool:
+        # Existing orders still need OpStateExt when new invoice creation is disabled.
+        return bool(self.robokassa_merchant_login.strip() and self.robokassa_password_2.strip())
+
+    @property
+    def robokassa_available(self) -> bool:
+        return self.robokassa_polling_configured and bool(self.robokassa_password_1.strip())
+
+    @property
+    def shop_origin(self) -> str | None:
+        origin = self.course_shop_origin.lower()
+        if not re.fullmatch(r"https://[a-z0-9-]+(?:[.][a-z0-9-]+)*", origin):
+            return None
+        return origin
+
+    @property
     def course_documents_ready(self) -> bool:
         # Approved public PDFs only. The store itself must never be a payment
         # destination reachable from a Telegram terms link.
         if not self.course_seller.strip() or len(self.course_seller) > 250:
             return False
-        if self.course_offer_url == self.course_privacy_url:
+        if self.course_shop_origin and not self.shop_origin:
             return False
+        store = urlsplit(self.shop_origin or "").hostname
+        documents = set()
         for link in (self.course_offer_url, self.course_privacy_url):
             if not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[a-zA-Z0-9_./-]+[.]pdf", link):
                 return False
-            if urlsplit(link).hostname == urlsplit(self.course_shop_origin).hostname:
+            parsed = urlsplit(link)
+            host = parsed.hostname
+            if not host or host == store or not all(host.split(".")):
                 return False
-        return True
+            if any(part in {"", ".", ".."} for part in parsed.path[1:].split("/")):
+                return False
+            documents.add((host, parsed.path))
+        return len(documents) == 2
 
     @property
     def course_audience_configured(self) -> bool:
-        return self.course_pilot_ids == "all" or bool(
-            re.fullmatch(r"[1-9][0-9]{0,18}(?:,[1-9][0-9]{0,18})*", self.course_pilot_ids)
+        return self.course_pilot_ids == "all" or all(
+            re.fullmatch(r"[1-9][0-9]{0,18}", item) and int(item) < 2**63
+            for item in self.course_pilot_ids.split(",")
         )
 
     def course_registration_enabled(self, telegram_id: int) -> bool:

@@ -25,7 +25,7 @@ async def test_miniapp_order_bot_receipt_and_first_measurement(session, dispatch
     monkeypatch.setattr(settings, "paid_course_enabled", True)
     invoice = AsyncMock(return_value="https://t.me/$test")
     monkeypatch.setattr(bot, "create_invoice_link", invoice)
-    monkeypatch.setattr("app.web.routes.Bot", lambda **kwargs: bot)
+    monkeypatch.setattr("aiogram.Bot", lambda **kwargs: bot)
     _override_dependencies(session, telegram_id=tg_id, first_name="Test")
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

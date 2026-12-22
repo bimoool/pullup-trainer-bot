@@ -19,6 +19,11 @@ from app.services.achievement_checks import unlock_history_achievements, unlock_
 from app.services.gamification import GamificationService
 
 
+def is_history_editable(workout: Workout) -> bool:
+    # Backdated and free workouts use edit_noncascade_workout instead of the cascade.
+    return not workout.participates_in_cascade or workout.sequence_number is not None
+
+
 async def ensure_active_workout_set(session: AsyncSession, user_id: int) -> WorkoutSet | None:
     """Сет закрывается автоматически по достижении SET_LENGTH тренировок
     (WorkoutSetRepository.increment_completed) — раньше это означало тупик

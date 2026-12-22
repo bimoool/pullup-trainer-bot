@@ -14,6 +14,7 @@ from app.config import settings
 from app.db.models import Block, BlockType, EquipmentType, Workout
 from app.db.repositories.users import UserRepository
 from app.db.repositories.workouts import WorkoutRepository
+from app.services.workout_log import is_history_editable
 
 router = Router()
 
@@ -137,16 +138,9 @@ async def handle_calendar_month_nav(callback: CallbackQuery, session: AsyncSessi
     mode, date_part = callback.data.removeprefix("cal_month:").split(":", 1)
     year_str, month_str = date_part.split("-")
 
-    history_filter = None
-    if mode == "edit":
-        from app.bot.handlers.workout_edit import (
-            _is_editable,  # деферред — см. комментарий выше про циклы импортов
-        )
-        history_filter = _is_editable
-
     await render_calendar_month(
         callback, session, year=int(year_str), month=int(month_str), edit=True,
-        mode=mode, history_filter=history_filter,
+        mode=mode, history_filter=is_history_editable if mode == "edit" else None,
     )
     await callback.answer()
 

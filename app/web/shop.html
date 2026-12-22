@@ -13,6 +13,7 @@ button{color:#0a1a0d;background:#bbfc67;border:none;border-radius:14px;font:inhe
 a{color:#bbfc67}#open{display:block;text-align:center;padding:12px;background:#bbfc67;color:#101915;border-radius:14px;font-weight:700;text-decoration:none}
 .returning #return,[hidden],#open[hidden]{display:none}#check{background:transparent;color:#bbfc67;border:1px solid #718479;margin:12px 0}
 #docs{overflow-wrap:anywhere;font-size:14px;margin-bottom:12px}#docs:empty{display:none}
+.invalid-return #login{display:none}
 button:disabled{opacity:.6}p{margin:16px 0}#status{white-space:pre-line}
 @media(max-width:520px){
   main{margin:0 auto;padding:18px 16px}h1{margin:16px 0}
@@ -43,15 +44,25 @@ const pay = document.getElementById("pay");
 const check = document.getElementById("check");
 const openCourse = document.getElementById("open");
 const returned = location.pathname === "/return";
-const params = new URLSearchParams(location.search);
-const invoice = params.get("InvId") ?? params.get("InvID") ?? params.get("invId") ?? history.state?.invoice ?? null;
+// Keep the full database ID as a string, including values beyond Number.MAX_SAFE_INTEGER.
+const ids = [...new URLSearchParams(location.search)]
+  .filter(([name]) => name.toLowerCase() === "invid");
+const invoice = ids.length ? ids[0][1] : history.state?.invoice ?? null;
+const invalidInvoice = returned && (ids.length > 1 || (!ids.length && history.state?.invalidInvoice)
+  || (invoice !== null && (typeof invoice !== "string" || !/^[1-9][0-9]{0,18}$/.test(invoice)
+    || (invoice.length === 19 && invoice > "9223372036854775807"))));
 if (returned) {
-  history.replaceState({invoice}, "", "/return");
+  history.replaceState(invalidInvoice ? {invalidInvoice:true} : {invoice}, "", "/return");
   document.getElementById("title").textContent = "Проверка оплаты";
   document.body.classList.add("returning");
   document.getElementById("intro").hidden = true;
   document.getElementById("pricing").hidden = true;
-  statusLine.textContent = "Войди с тем же аккаунтом Telegram, чтобы проверить платёж. Повторно платить не нужно.";
+  if (invalidInvoice) {
+    document.body.classList.add("invalid-return");
+    statusLine.textContent = "Не удалось определить номер заказа. Если деньги списаны, не плати повторно. Обратись в поддержку.";
+  } else {
+    statusLine.textContent = "Войди с тем же аккаунтом Telegram, чтобы проверить платёж. Повторно платить не нужно.";
+  }
 }
 let loginData, action;
 function requestLogin() {
@@ -125,6 +136,7 @@ async function checkout() {
   }
 }
 function signedIn(user) {
+  if (invalidInvoice) return;
   loginData = user;
   action = null;
   document.getElementById("login").hidden = true;
