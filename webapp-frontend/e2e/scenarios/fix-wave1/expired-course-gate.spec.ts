@@ -97,6 +97,8 @@ test("Просроченный пользователь: курс и свои т
   const gate = page.getByTestId("subscription-required");
   await expect(gate).toBeVisible();
   await expect(gate).toContainText("подписк");
+  await expect(gate).not.toContainText(/после оплаты|после продления/i);
+  await expect(gate).toContainText("План и история сохранены");
   await expect(page.getByText("Живая тренировка")).toHaveCount(0);
 
   // «Открыть подписку» -> экран подписки показывает «истекла» (статус не залип на «пробный период»)

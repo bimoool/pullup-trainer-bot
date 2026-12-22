@@ -21,8 +21,8 @@ export function SubscriptionRequiredSheet({ message, onOpenSubscription, onClose
           {message ?? "Эта функция доступна с подпиской."}
         </p>
         <p className="screen-message">
-          Оплату и срок доступа можно проверить в разделе «Подписка». После оплаты вернись сюда и повтори действие.
-          Данные в форме сохранятся.
+          Проверь условия и срок доступа в разделе «Подписка». Данные в форме сохранятся.
+          Когда доступ появится, вернись сюда и повтори действие.
         </p>
         <Button className="action-button vs-primary" size="l" stretched onClick={onOpenSubscription}>
           Открыть подписку
