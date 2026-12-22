@@ -75,6 +75,7 @@ class StagingAttestationTests(unittest.TestCase):
             patch.object(t, "REPO", self.repo),
             patch.object(t, "BIN", self.binary),
             patch.object(t, "resources", return_value=(1000, 10000)),
+            patch.object(t, "memory_snapshot", return_value=MEMORY),
             patch.object(
                 t, "service", return_value=("synthetic", {"Image": "sha256:abc", "State": {}})
             ),
@@ -96,6 +97,7 @@ class StagingAttestationTests(unittest.TestCase):
 
     def test_readiness_attests_fixed_staging_bytes_separately_from_root_runners(self):
         facts = self.observe()
+        self.assertEqual(facts.get("memory"), MEMORY)
         expected = hashlib.sha256(self.blob).hexdigest()
         self.assertEqual(set(facts["runner_hashes"]), set(t.RUNNERS))
         self.assertTrue(all(item["match"] for item in facts["runner_hashes"].values()))
@@ -389,6 +391,116 @@ class StagingAttestationTests(unittest.TestCase):
             self.assertEqual(
                 c.safe_receipt(json.dumps(receipt).encode(), self.sha, "ops-10"), receipt
             )
+
+
+MEMORY = {
+    "total_mib": 2048,
+    "swap_used_mib": 128,
+    "production_mib": {"app": 221, "web": 96, "redis": 1, "db": 76},
+    "staging_mib": {},
+}
+
+
+class MemoryTests(unittest.TestCase):
+    def test_scoped_read_only_snapshot(self):
+        ids = [char * 64 for char in "abcd"]
+        rows = [f'{cid} "{name}"' for cid, name in zip(ids, MEMORY["production_mib"])]
+        stats = [
+            f"{cid} {used} / 2GiB"
+            for cid, used in zip(ids, ["221.4MiB", "0.09375GiB", "1024KiB", "79691776B"])
+        ]
+        mem = "MemTotal: 2097152 kB\nSwapTotal: 262144 kB\nSwapFree: 131072 kB\n"
+        with (
+            patch.object(t.Path, "read_text", return_value=mem),
+            patch.object(
+                t,
+                "command",
+                side_effect=[
+                    "\n".join(rows).encode(),
+                    "\n".join(reversed(stats)).encode(),
+                    b"",
+                ],
+            ) as command,
+        ):
+            result = t.memory_snapshot()
+        self.assertEqual(result, MEMORY)
+        prod, sample, staging = command.call_args_list
+        for call, project in [(prod, "pullup-trainer-bot"), (staging, "pullup-staging")]:
+            self.assertEqual(call.args[0][:2], ["docker", "ps"])
+            self.assertIn("label=com.docker.compose.project=" + project, call.args[0])
+        self.assertEqual(sample.args[0][:2], ["docker", "stats"])
+        self.assertIn("--no-stream", sample.args[0])
+        self.assertEqual(sample.args[0][-4:], ids)
+        for call in command.call_args_list:
+            self.assertLessEqual(call.kwargs["timeout"], 5)
+
+    def test_unavailable_is_not_zero_or_a_partial_snapshot(self):
+        row = b"a" * 64 + b' "app"\n'
+        sample = b"a" * 64 + b" 5MiB / 2GiB\n"
+        for responses in [
+            [t.Refused("COMMAND_TIMEOUT")],
+            [OSError("private marker")],
+            [b'--private "app"'],
+            [row + row],
+            [row + row.replace(b"a" * 64, b"b" * 64)],
+            [row, b""],
+            [row, sample * 2],
+            [row, sample.replace(b"a" * 64, b"b" * 64)],
+            [row, b"a" * 64 + b" private / 2GiB"],
+            [row, t.Refused("COMMAND_TIMEOUT")],
+        ]:
+            with (
+                self.subTest(responses=responses),
+                patch.object(t.Path, "read_text", return_value="SwapFree: 4 kB"),
+                patch.object(t, "command", side_effect=[*responses, b""]),
+            ):
+                self.assertEqual(
+                    t.memory_snapshot(),
+                    dict(
+                        MEMORY,
+                        total_mib=None,
+                        swap_used_mib=None,
+                        production_mib=None,
+                    ),
+                )
+
+    def test_client_legacy_and_fixed_memory_fields(self):
+        def validate(facts, **changes):
+            receipt = {
+                "operation_id": "ops-10",
+                "candidate": "c" * 40,
+                "action": "readiness",
+                "state": "VERIFIED",
+                "facts": facts,
+            }
+            receipt.update(changes)
+            self.assertEqual(c.safe_receipt(json.dumps(receipt), "c" * 40, "ops-10"), receipt)
+
+        validate({})
+        validate({"memory": MEMORY})
+        validate({"memory": dict(MEMORY, staging_mib=None, swap_used_mib=0)})
+        for change in [
+            {"private": 5},
+            {"total_mib": True},
+            {"total_mib": 0},
+            {"swap_used_mib": -1},
+            {"production_mib": []},
+            {"production_mib": {"app": "123"}},
+            {"staging_mib": {"shop": False}},
+            {"production_mib": {"db": 2**40}},
+            {"staging_mib": {"private": 42}},
+            {"staging_mib": {"web": None}},
+        ]:
+            with self.subTest(change=change), self.assertRaises(c.Refused):
+                validate({"memory": dict(MEMORY, **change)})
+        for facts, extra in [
+            ({"memory": {}}, {}),
+            ({"memory": MEMORY}, {"action": "prepare"}),
+            ({"services": {"memory": MEMORY}}, {}),
+            ({}, {"memory": MEMORY}),
+        ]:
+            with self.assertRaises(c.Refused):
+                validate(facts, **extra)
 
 
 class StagingAdoptionTests(unittest.TestCase):
