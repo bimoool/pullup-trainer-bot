@@ -18,6 +18,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 REPO = Path("/root/pullup-trainer-bot")
@@ -382,6 +383,95 @@ def sha256(path):
 def resources():
     mem = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
     return int(mem["MemAvailable"].split()[0]) // 1024, shutil.disk_usage(REPO).free // 1048576
+
+
+def project_memory_mib(project):
+    """Best-effort working sets for this Compose project only. Never sample all of Docker."""
+    try:
+        rows = (
+            command(
+                [
+                    "docker",
+                    "ps",
+                    "--no-trunc",
+                    "--filter",
+                    "label=com.docker.compose.project=" + project,
+                    "--format",
+                    '{{.ID}} {{json (.Label "com.docker.compose.service")}}',
+                ],
+                timeout=5,
+            )
+            .decode()
+            .splitlines()
+        )
+        services = {}
+        for row in rows:
+            match = re.fullmatch(r'([a-f0-9]{64}) "(app|web|db|redis|shop)"', row)
+            if not match or match[1] in services or match[2] in services.values():
+                return None
+            services[match[1]] = match[2]
+        if not services:
+            return {}
+
+        rows = (
+            command(
+                [
+                    "docker",
+                    "stats",
+                    "--no-stream",
+                    "--no-trunc",
+                    "--format",
+                    "{{.ID}} {{.MemUsage}}",
+                    *services,
+                ],
+                timeout=5,
+            )
+            .decode()
+            .splitlines()
+        )
+        usage = {}
+        for row in rows:
+            match = re.fullmatch(
+                r"([a-f0-9]{64}) ([0-9]{1,12}(?:[.][0-9]{1,9})?)(B|KiB|MiB|GiB|TiB)"
+                r" / [1-9][0-9]*(?:[.][0-9]+)?(?:B|KiB|MiB|GiB|TiB)",
+                row,
+            )
+            if not match or match[1] not in services:
+                return None
+            multiplier = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4}
+            mib = int(Decimal(match[2]) * multiplier[match[3]] / 1048576)
+            if mib > 2**31 - 1:
+                return None
+            usage[services.pop(match[1])] = mib
+        return None if services else usage
+    except (OSError, Refused, UnicodeError):
+        return None
+
+
+def memory_snapshot():
+    # Keep optional diagnostics out of resources(), especially the live restore monitor.
+    total = swap_used = None
+    try:
+        fields = dict(
+            re.findall(
+                r"^(MemTotal|SwapTotal|SwapFree):\s*([0-9]{1,13}) kB$",
+                Path("/proc/meminfo").read_text(),
+                re.MULTILINE,
+            )
+        )
+        if 0 < int(fields["MemTotal"]) // 1024 < 2**31:
+            total = int(fields["MemTotal"]) // 1024
+        swap = int(fields["SwapTotal"]) - int(fields["SwapFree"])
+        if 0 <= swap // 1024 < 2**31:
+            swap_used = swap // 1024
+    except (OSError, KeyError, UnicodeError):
+        pass
+    return {
+        "total_mib": total,
+        "swap_used_mib": swap_used,
+        "production_mib": project_memory_mib("pullup-trainer-bot"),
+        "staging_mib": project_memory_mib("pullup-staging"),
+    }
 
 
 def acquire_existing(path):
@@ -861,6 +951,7 @@ def observation(sha):
             "match": actual == expected if found else False,
         }
     result["staging_runner_attestation"] = staging_runner_attestation(sha, found)
+    result["memory"] = memory_snapshot()
     return result
 
 

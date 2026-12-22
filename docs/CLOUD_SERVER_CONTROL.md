@@ -133,6 +133,22 @@ and real data never become artifacts or chat content.
 
 ## Recovery isolation and resource gates
 
+### Reading the memory snapshot
+
+After a reviewed controller activation, a new readiness receipt includes
+`facts.memory`. Legacy receipts omit it. Reading an operation receipt never
+resamples the machine. The host fields are `total_mib` and `swap_used_mib`.
+`production_mib` and `staging_mib` give approximate Docker working sets by
+service for the two fixed Compose projects. Values are rounded down to whole
+MiB. An empty map means no containers listed. A null value means unavailable,
+including an ambiguous or incomplete sample. No names or container IDs leave
+the server. Sampling is sequential and does not include unrelated projects.
+
+Use the figures to locate large consumers before considering any change.
+Do not add them to available memory or infer that stopping a service would
+free the same amount. A readiness result never authorizes a stop or cleanup.
+The restore worker continues to check live MemAvailable independently.
+
 Before backup/restore: preserve400MiB available live reserve, allow256MiB for PG
 and128MiB overhead (minimum784MiB), plus3GiB disk reserve and conservative
 restored-data/WAL/temp/dump budgets. A low-resource result is BLOCKED, not success.
