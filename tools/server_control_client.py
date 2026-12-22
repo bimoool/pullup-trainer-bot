@@ -35,6 +35,7 @@ SAFE_KEYS = {
     "production_checkout",
     "candidate_present",
     "available_ram_mib",
+    "memory",
     "free_disk_mib",
     "restore_min_ram_mib",
     "services",
@@ -112,11 +113,42 @@ def safe_receipt(raw, sha, operation):
             "unapproved staging attestation match",
         )
 
+    def check_memory(snapshot):
+        def mib(value, minimum=0):
+            return type(value) is int and minimum <= value < 2**31
+
+        require(
+            isinstance(snapshot, dict)
+            and set(snapshot) == {"total_mib", "swap_used_mib", "production_mib", "staging_mib"}
+            and (snapshot["total_mib"] is None or mib(snapshot["total_mib"], 1))
+            and (snapshot["swap_used_mib"] is None or mib(snapshot["swap_used_mib"])),
+            "unapproved memory snapshot",
+        )
+        for project in ("production_mib", "staging_mib"):
+            usage = snapshot[project]
+            require(
+                usage is None
+                or (
+                    isinstance(usage, dict)
+                    and set(usage) <= {"app", "web", "db", "redis", "shop"}
+                    and all(mib(amount) for amount in usage.values())
+                ),
+                "unapproved service memory",
+            )
+
     def check(item):
         if isinstance(item, dict):
             require(set(item) <= SAFE_KEYS, "unapproved receipt field")
             for key, field in item.items():
-                if key == "staging_runner_attestation":
+                if key == "memory":
+                    require(
+                        item is value.get("facts")
+                        and value.get("action") == "readiness"
+                        and value.get("state") == "VERIFIED",
+                        "unexpected memory snapshot",
+                    )
+                    check_memory(field)
+                elif key == "staging_runner_attestation":
                     check_staging_attestation(field)
                 else:
                     check(field)
