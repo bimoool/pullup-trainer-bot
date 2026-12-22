@@ -448,6 +448,96 @@ def project_memory_mib(project):
         return None
 
 
+# Fixed buckets only. Process labels are untrusted hints, never cleanup targets.
+PROC = Path("/proc")
+MEMORY_GROUPS = {
+    "docker": {"dockerd", "docker-proxy", "containerd", "containerd-shim", "runc"},
+    "builder": {"buildkitd", "buildkit-runc", "buildctl", "docker-buildx"},
+    "database": {"postgres", "redis-server", "mysqld", "mariadbd"},
+    "python": {"python", "python3", "python3.12", "uvicorn", "gunicorn"},
+    "node": {"node", "nodejs", "npm"},
+    "proxy": {"nginx", "caddy", "traefik", "apache2"},
+    "system": {"systemd", "systemd-journal", "sshd", "rsyslogd", "snapd"},
+}
+
+
+def proc_field(fd, name):
+    with open(name, "rb", opener=lambda path, flags: os.open(path, flags, dir_fd=fd)) as f:
+        return f.read(4096)
+
+
+def process_memory():
+    """Aggregate proportional resident and swapped pages, without double-counting shared RAM."""
+    deadline = time.monotonic() + 2
+    totals = {}
+    skipped = scanned = 0
+    complete = True
+    for entry in PROC.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        if scanned >= 4096 or time.monotonic() >= deadline:
+            complete = False
+            break
+        scanned += 1
+        try:
+            # Pin the proc directory across reads so PID reuse cannot mix two processes.
+            fd = os.open(entry, os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                label = proc_field(fd, "comm").rstrip(b"\n").decode("ascii", errors="replace")
+                rollup = proc_field(fd, "smaps_rollup")
+            finally:
+                os.close(fd)
+            fields = dict(re.findall(rb"^(Pss|SwapPss):[ ]+([0-9]{1,13}) kB$", rollup, re.MULTILINE))
+            ram, swap = int(fields[b"Pss"]), int(fields[b"SwapPss"])
+        except (OSError, KeyError):
+            skipped += 1
+            continue
+        group = next((k for k, labels in MEMORY_GROUPS.items() if label in labels), "other")
+        amounts = totals.setdefault(group, [0, 0])
+        amounts[0] += ram
+        amounts[1] += swap
+    return {
+        "complete_scan": complete,
+        "unreadable": skipped,
+        "groups": {
+            group: {"pss_mib": ram // 1024, "swap_pss_mib": swap // 1024}
+            for group, (ram, swap) in totals.items()
+        },
+    }
+
+
+def swap_counters():
+    values = dict(re.findall(r"^(pswpin|pswpout) ([0-9]{1,20})$", (PROC / "vmstat").read_text(), re.MULTILINE))
+    return int(values["pswpin"]), int(values["pswpout"])
+
+
+def host_memory():
+    try:
+        fields = dict(re.findall(
+            r"^(AnonPages|Cached|Shmem|SReclaimable|SUnreclaim|Dirty|PageTables|KernelStack): +([0-9]{1,13}) kB$",
+            (PROC / "meminfo").read_text(), re.MULTILINE,
+        ))
+        result = process_memory()
+        result["kernel_mib"] = {name: int(value) // 1024 for name, value in fields.items()}
+    except (OSError, UnicodeError):
+        return None
+    result["swap_activity"] = None
+    try:
+        before = swap_counters()
+        start = time.monotonic()
+        time.sleep(2)
+        after = swap_counters()
+        elapsed = int((time.monotonic() - start) * 1000)
+        incoming, outgoing = (b - a for a, b in zip(before, after))
+        if 0 <= incoming < 2**31 and 0 <= outgoing < 2**31 and 0 < elapsed < 2**31:
+            result["swap_activity"] = {
+                "in_pages": incoming, "out_pages": outgoing, "elapsed_ms": elapsed,
+            }
+    except (OSError, KeyError, UnicodeError):
+        pass
+    return result
+
+
 def memory_snapshot():
     # Keep optional diagnostics out of resources(), especially the live restore monitor.
     total = swap_used = None
@@ -467,6 +557,7 @@ def memory_snapshot():
     except (OSError, KeyError, UnicodeError):
         pass
     return {
+        "host": host_memory(),
         "total_mib": total,
         "swap_used_mib": swap_used,
         "production_mib": project_memory_mib("pullup-trainer-bot"),

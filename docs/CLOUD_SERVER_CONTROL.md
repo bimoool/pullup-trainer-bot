@@ -149,6 +149,19 @@ Do not add them to available memory or infer that stopping a service would
 free the same amount. A readiness result never authorizes a stop or cleanup.
 The restore worker continues to check live MemAvailable independently.
 
+The optional host section samples all visible processes, including containers.
+It groups resident PSS and SwapPss by fixed process categories. These figures
+overlap Docker usage. Process names can be changed and cannot identify safe
+cleanup targets. Unknown names contribute to `other`. No names, PIDs, arguments
+or paths leave the host. A scan stops before the next process after two seconds
+or 4096 entries. Check `complete_scan` and `unreadable` (including exited
+processes and tasks without an address space) before interpreting totals.
+
+Kernel counters can overlap, especially cached and shared memory. Swap activity
+reports pages moved in and out over the sampled interval in milliseconds.
+A quiet interval with occupied swap alone cannot establish current pressure.
+Missing fields or null samples mean unavailable evidence.
+
 Before backup/restore: preserve400MiB available live reserve, allow256MiB for PG
 and128MiB overhead (minimum784MiB), plus3GiB disk reserve and conservative
 restored-data/WAL/temp/dump budgets. A low-resource result is BLOCKED, not success.
