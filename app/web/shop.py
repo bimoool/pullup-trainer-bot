@@ -35,13 +35,17 @@ _HEADERS = {
 
 
 def _shop_host(request: Request) -> None:
-    origin = settings.course_shop_origin
+    origin = settings.shop_origin
+    try:
+        mini_host = (urlsplit(settings.mini_app_url).hostname or "").rstrip(".")
+    except ValueError:
+        raise HTTPException(404) from None
     if (
-        not re.fullmatch(r"https://[A-Za-z0-9.-]+", origin)
-        or urlsplit(origin).hostname == urlsplit(settings.mini_app_url).hostname
-        or request.headers.get("host") != urlsplit(origin).netloc
+        not origin
+        or urlsplit(origin).hostname == mini_host
+        or request.headers.get("host", "").lower() != urlsplit(origin).netloc
         or not re.fullmatch(r"[a-zA-Z0-9_]{5,32}", settings.bot_username.lstrip("@"))
-        or not settings.bot_token
+        or not settings.bot_token.strip()
     ):
         raise HTTPException(404)
 
@@ -53,10 +57,7 @@ def _enabled(request: Request) -> None:
         or settings.course_sales_paused
         or not settings.course_documents_ready
         or not settings.course_audience_configured
-        or not all((
-            settings.robokassa_merchant_login,
-            settings.robokassa_password_1, settings.robokassa_password_2,
-        ))
+        or not settings.robokassa_available
     ):
         raise HTTPException(404)
 
@@ -112,7 +113,7 @@ async def shop() -> HTMLResponse:
 
 
 async def _login(request: Request, field: str) -> tuple[int, datetime, datetime, object]:
-    if request.headers.get("origin") != settings.course_shop_origin:
+    if request.headers.get("origin", "").lower() != settings.shop_origin:
         raise HTTPException(403)
     if request.headers.get("content-type", "").split(";")[0] != "application/json":
         raise HTTPException(415)

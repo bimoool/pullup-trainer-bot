@@ -500,8 +500,8 @@ export function SessionPreScreen({
       <div className="pre-screen" data-testid="subscription-required">
         <PreHeader title={displayTitle} eyebrow="Тренировка" />
         <p className="screen-message">
-          Для этой тренировки нужна подписка. План и история сохранены. После продления вернись в план
-          и нажми «Начать».
+          Для этой тренировки нужна подписка. План и история сохранены.
+          Когда доступ появится, вернись в план и нажми «Начать».
         </p>
         <div className="pre-transport">
           {onOpenSubscription !== undefined && (

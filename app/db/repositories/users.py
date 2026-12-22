@@ -182,11 +182,20 @@ class UserRepository:
         await self._session.flush()
         return user
 
-    async def mark_training_reminder_sent(self, user_id: int, sent_date: date) -> User:
+    async def mark_training_reminder_sent(self, user_id: int, sent_date: date | None) -> User:
         user = await self._session.get_one(User, user_id)
         user.training_reminder_last_sent_date = sent_date
         await self._session.flush()
         return user
+
+    async def lock_training_reminder_recipient(self, user_id: int) -> User | None:
+        """Refresh preferences and delivery date. A concurrent sender owns a locked row."""
+        return await self._session.scalar(
+            select(User)
+            .where(User.id == user_id, User.onboarding_completed_at.is_not(None))
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
 
     async def set_leaderboard_display_name(self, user_id: int, display_name: str | None) -> User:
         """В отличие от update_profile, None здесь валидное значение —

@@ -1,15 +1,17 @@
+import asyncio
 import logging
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import texts
 from app.db.base import async_session_factory
+from app.db.models import User
 from app.db.repositories.users import UserRepository
 from app.diagnostics import safe_exception_trace
 from app.domain.constants import DEFAULT_TRAINING_REMINDER_HOUR
@@ -28,50 +30,86 @@ JOB_ID = "training_reminder"
 POLL_INTERVAL_MINUTES = 15
 
 
-async def _send_training_reminders(session: AsyncSession, bot: Bot) -> int:
-    sent = 0
-    users_repo = UserRepository(session)
-    users = await users_repo.list_onboarded()
+def _scheduled_time(user: User) -> datetime | None:
+    if not user.training_reminder_enabled or not user.timezone:
+        return None
+    try:
+        local_now = datetime.now(ZoneInfo(user.timezone))
+    except ZoneInfoNotFoundError:
+        logger.warning("training_reminder: invalid timezone")
+        return None
 
-    for user in users:
-        if not user.training_reminder_enabled or not user.timezone:
-            continue
-        try:
-            local_now = datetime.now(ZoneInfo(user.timezone))
-        except ZoneInfoNotFoundError:
-            logger.warning(
-                "training_reminder: invalid timezone %r for user %s", user.timezone, user.telegram_id,
-            )
-            continue
+    hour = user.training_reminder_hour
+    if local_now.hour != (hour if hour is not None else DEFAULT_TRAINING_REMINDER_HOUR):
+        return None
+    return local_now
 
-        reminder_hour = (
-            user.training_reminder_hour
-            if user.training_reminder_hour is not None
-            else DEFAULT_TRAINING_REMINDER_HOUR
-        )
-        if local_now.hour != reminder_hour:
-            continue
-        if user.training_reminder_last_sent_date == local_now.date():
-            continue
 
-        now = local_now.astimezone(UTC)
-        if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=now):
-            continue
-        # issue #304 (K1): «сегодня отдых» — тот же серверный источник, что запрет старта (два полных
-        # дня отдыха, даты в поясе пользователя): не напоминаем о тренировке, которую сервер отклонит.
-        spacing = await MainSpacingService(session).status(user, now=now)
-        if spacing.last_start_at is None or spacing.too_early:
-            continue
+def _due_local_time(user: User) -> datetime | None:
+    local_now = _scheduled_time(user)
+    last = user.training_reminder_last_sent_date
+    if local_now is None or (last is not None and last >= local_now.date()):
+        return None
+    return local_now
 
-        try:
+
+async def _deliver(session: AsyncSession, bot: Bot, user_id: int, *, owned: bool) -> bool:
+    users = UserRepository(session)
+    user = await users.lock_training_reminder_recipient(user_id)
+    if user is None:
+        return False
+    local_now = _due_local_time(user)
+    if local_now is None:
+        return False
+
+    now = local_now.astimezone(UTC)
+    if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=now):
+        return False
+    # Use the same rest-day rule as the training start gate (#304).
+    spacing = await MainSpacingService(session).status(user, now=now)
+    if spacing.last_start_at is None or spacing.too_early:
+        return False
+
+    # Reserve the user's local date before handing off to Telegram. If the
+    # process stops or a reply is lost, the next poll must not send a duplicate.
+    previous = user.training_reminder_last_sent_date
+    day = local_now.date()
+    await users.mark_training_reminder_sent(user_id, day)
+    if owned:
+        await session.commit()
+        user = await users.lock_training_reminder_recipient(user_id)
+        if user is None or user.training_reminder_last_sent_date != day:
+            return False
+        current = _scheduled_time(user)
+        if current is None or current.date() != day:
+            return False
+        if not ProgramAccessService.legacy_pullup_cascade_allowed(user, now=current.astimezone(UTC)):
+            return False
+
+    try:
+        async with asyncio.timeout(8):
             await bot.send_message(user.telegram_id, texts.TRAINING_REMINDER_TODAY)
-        except TelegramAPIError as exception:
-            logger.warning(
-                "training_reminder: failed to notify user %s; %s", user.telegram_id, safe_exception_trace(exception),
-            )
-            continue
-        await users_repo.mark_training_reminder_sent(user.id, local_now.date())
-        sent += 1
+    except TelegramBadRequest as exception:
+        # A definite rejection can be retried on the next scheduled poll.
+        await users.mark_training_reminder_sent(user_id, previous)
+        logger.warning("training_reminder: rejected, %s", safe_exception_trace(exception))
+        return False
+    except (TelegramAPIError, TimeoutError) as exception:
+        logger.warning("training_reminder: delivery unconfirmed, %s", safe_exception_trace(exception))
+        return False
+    return True
+
+
+async def _send_training_reminders(session: AsyncSession, bot: Bot, *, owned: bool) -> int:
+    users = await UserRepository(session).list_onboarded()
+    candidates = [user.id for user in users if _due_local_time(user) is not None]
+    sent = 0
+    for user_id in candidates:
+        if await _deliver(session, bot, user_id, owned=owned):
+            sent += 1
+        if owned:
+            # Release the lock for this recipient, including on an early return.
+            await session.commit()
     return sent
 
 
@@ -83,7 +121,8 @@ async def send_training_reminders(bot: Bot, *, session: AsyncSession | None = No
     сформулировано в issue как "уведомление", не просто более заметный
     статус при следующем открытии.
 
-    training_reminder_last_sent_date (локальная дата, не UTC) — без него
+    training_reminder_last_sent_date — локальная дата попытки передачи в Telegram.
+    При неопределённом исходе повтор в тот же день исключён. Без этой отметки
     опрос каждые POLL_INTERVAL_MINUTES отправил бы одно и то же уведомление
     несколько раз подряд, пока текущий локальный час совпадает с
     training_reminder_hour.
@@ -94,10 +133,10 @@ async def send_training_reminders(bot: Bot, *, session: AsyncSession | None = No
     без инъекции воркер соединялся бы напрямую с DATABASE_URL из .env в
     обход тестовой БД."""
     if session is not None:
-        sent = await _send_training_reminders(session, bot)
+        sent = await _send_training_reminders(session, bot, owned=False)
     else:
         async with async_session_factory() as db_session:
-            sent = await _send_training_reminders(db_session, bot)
+            sent = await _send_training_reminders(db_session, bot, owned=True)
 
     if sent:
         logger.info("training_reminder: sent %s reminder(s)", sent)

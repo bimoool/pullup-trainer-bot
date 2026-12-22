@@ -4,7 +4,7 @@
 from datetime import UTC, datetime
 
 from aiogram import Bot, Dispatcher
-from aiogram.methods import SendMessage
+from aiogram.methods import EditMessageText, SendMessage
 
 from app.bot.states import EditWorkoutStates
 from app.db.models import User
@@ -75,6 +75,23 @@ async def test_edit_workout_menu_alerts_when_nothing_editable(session, user: Use
 
     # ни одного календарного сообщения не ушло — только alert через callback.answer
     assert not any(isinstance(m, SendMessage) for m in bot.session.sent_methods)
+
+
+async def test_month_navigation_keeps_backdated_workouts_marked(session, user, bot, dispatcher):
+    start = datetime(2025, 12, 1, tzinfo=UTC)
+    await UserRepository(session).complete_onboarding(user.id, start)
+    baseline = await BaselineRepository(session).create(user_id=user.id, performed_at=start, reps=10)
+    workout_set = await WorkoutSetRepository(session).create(user_id=user.id, started_from_baseline_id=baseline.id)
+    days = [datetime(2025, 12, 31, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)]
+    for day in days:
+        await _make_backdated_workout(session, user, performed_at=day, workout_set_id=workout_set.id)
+    for day in days:
+        await dispatcher.feed_update(
+            bot, _callback_update(telegram_id=user.telegram_id, data=f"cal_month:edit:{day:%Y-%m}"), session=session,
+        )
+        message = next(m for m in reversed(bot.session.sent_methods) if isinstance(m, EditMessageText))
+        buttons = {b.callback_data: b.text for row in message.reply_markup.inline_keyboard for b in row}
+        assert buttons[f"cal_day:edit:{day:%Y-%m-%d}"] == f"✅{day.day}"
 
 
 async def test_tapping_day_with_one_editable_workout_starts_editing(

@@ -36,26 +36,11 @@ from app.db.repositories.workouts import WorkoutRepository
 from app.domain.anomalies import detect_anomalies
 from app.domain.constants import STRENGTH_BLOCK, VOLUME_BLOCK, EquipmentType
 from app.domain.session import BlockLog
+from app.services.workout_log import is_history_editable
 
 router = Router()
 
 _BLOCK_LABELS = {"a": "блоке на объём", "b": "блоке на силу"}
-
-
-def _is_editable(workout) -> bool:
-    # Тренировки цепочки каскада — правятся через WorkoutRepository.edit_workout
-    # (с пересчётом цели/каскада). Внесённые задним числом сюда не попадают —
-    # для них своя ветка, см. _is_history_editable/_start_editing ниже.
-    return workout.sequence_number is not None and workout.participates_in_cascade
-
-
-def _is_history_editable(workout) -> bool:
-    """Тренировки цепочки каскада (_is_editable) ИЛИ внесённые не в цепочку
-    (бэкдейт/свободные, issue #106) — обе теперь редактируются, просто
-    разными методами репозитория (_start_editing выбирает между
-    WorkoutRepository.edit_workout и edit_noncascade_workout по
-    participates_in_cascade)."""
-    return _is_editable(workout) or not workout.participates_in_cascade
 
 
 def _format_block_a_prompt(target: int, work_sets: int) -> str:
@@ -89,14 +74,14 @@ async def handle_edit_workout_menu(callback: CallbackQuery, session: AsyncSessio
 
     workouts = WorkoutRepository(session)
     history = await workouts.list_for_user(user.id)
-    if not any(_is_history_editable(w) for w in history):
+    if not any(is_history_editable(w) for w in history):
         await callback.answer(texts.EDIT_NOTHING_TO_EDIT, show_alert=True)
         return
 
     now = datetime.now(UTC)
     await render_calendar_month(
         callback, session, year=now.year, month=now.month, edit=False, mode="edit",
-        history_filter=_is_history_editable,
+        history_filter=is_history_editable,
     )
     await callback.answer()
 
@@ -116,18 +101,10 @@ async def handle_calendar_workout_picked(
     workouts = WorkoutRepository(session)
     history = await workouts.list_for_user(user.id)
     day_workouts = [w for w in history if w.performed_at.date() == picked_date]
-    day_editable = [w for w in day_workouts if _is_history_editable(w)]
+    day_editable = [w for w in day_workouts if is_history_editable(w)]
 
     if not day_editable:
-        # Пакет #3, баг 2 — день без единой редактируемой тренировки бывает
-        # двух разных случаев: либо тренировок в этот день вообще не было
-        # (EDIT_NOTHING_TO_EDIT), либо они есть, но все внесены задним
-        # числом (не участвуют в каскаде — редактировать через этот сценарий
-        # нельзя принципиально, см. _is_editable). Раньше оба случая
-        # показывали один и тот же неинформативный текст — из "Истории"/
-        # календаря бэкдейта такой день виден отмеченным ✅, и генеричное
-        # "нечего редактировать" выглядело как рассинхрон, хотя оба
-        # календаря на самом деле смотрят на один и тот же _is_editable.
+        # Отличаем пустой день от дня с записями, недоступными для правки.
         text = texts.EDIT_NOT_EDITABLE if day_workouts else texts.EDIT_NOTHING_TO_EDIT
         await callback.answer(text, show_alert=True)
         return
@@ -207,7 +184,7 @@ async def handle_edit_last_workout(callback: CallbackQuery, state: FSMContext, s
         return
 
     last = history[-1]
-    if not _is_history_editable(last):
+    if not is_history_editable(last):
         await callback.answer(texts.EDIT_NOT_EDITABLE, show_alert=True)
         return
 

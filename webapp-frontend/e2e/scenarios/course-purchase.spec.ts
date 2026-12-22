@@ -102,7 +102,7 @@ test("Отмена счёта сохраняет предложение, выд�
   expect(checkout.invoices()).toBe(1);
 });
 
-async function openMemberSubscription(page: Page, legacyPaused = false) {
+async function openMemberSubscription(page: Page, legacyPaused = false, openScreen = true) {
   await page.route("**/api/hello", (route) => route.fulfill({ json: {
     name: "Test", onboarding_step: "done", is_admin: false, paid_course: !legacyPaused,
     legacy_sales_paused: legacyPaused, purchase_required: false,
@@ -121,10 +121,19 @@ async function openMemberSubscription(page: Page, legacyPaused = false) {
   }
   await openAppAs(page, 900003);
   await expect(page.getByText("Привет, Test!")).toBeVisible();
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent("pullup:subscription-required", {
-    detail: { message: null, openScreen: true },
-  })));
+  await page.evaluate((openScreen) => window.dispatchEvent(new CustomEvent("pullup:subscription-required", {
+    detail: { message: null, openScreen },
+  })), openScreen);
 }
+
+test("При закрытом прежнем тарифе подсказка не предлагает платить", async ({ page }) => {
+  await openMemberSubscription(page, true, false);
+  const notice = page.getByTestId("subscription-required-sheet");
+  await expect(notice).toBeVisible();
+  await expect(notice).not.toContainText(/после оплаты|после продления/i);
+  await expect(notice.getByRole("button", { name: "Открыть подписку" })).toBeVisible();
+  await expect(notice).toContainText("Данные в форме сохранятся");
+});
 
 test("Участник без перерыва сохраняет доступ без предложений оплаты", async ({ page }) => {
   await page.route("**/api/subscription", (route) => route.fulfill({ json: {
