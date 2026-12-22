@@ -119,11 +119,47 @@ def safe_receipt(raw, sha, operation):
 
         require(
             isinstance(snapshot, dict)
-            and set(snapshot) == {"total_mib", "swap_used_mib", "production_mib", "staging_mib"}
+            and set(snapshot) - {"host"} == {"total_mib", "swap_used_mib", "production_mib", "staging_mib"}
             and (snapshot["total_mib"] is None or mib(snapshot["total_mib"], 1))
             and (snapshot["swap_used_mib"] is None or mib(snapshot["swap_used_mib"])),
             "unapproved memory snapshot",
         )
+        host = snapshot.get("host")
+        if host is not None:
+            require(
+                isinstance(host, dict)
+                and set(host) == {"kernel_mib", "groups", "complete_scan", "unreadable", "swap_activity"}
+                and type(host["complete_scan"]) is bool
+                and mib(host["unreadable"]) and host["unreadable"] <= 4096,
+                "invalid host snapshot",
+            )
+            kernel, groups, swap = host["kernel_mib"], host["groups"], host["swap_activity"]
+            require(
+                isinstance(kernel, dict)
+                and set(kernel) <= {
+                    "AnonPages", "Cached", "Shmem", "SReclaimable", "SUnreclaim",
+                    "Dirty", "PageTables", "KernelStack",
+                }
+                and all(mib(value) for value in kernel.values()),
+                "invalid kernel memory",
+            )
+            require(
+                isinstance(groups, dict)
+                and set(groups) <= {"docker", "builder", "database", "python", "node", "proxy", "system", "other"}
+                and all(
+                    isinstance(pair, dict) and set(pair) == {"pss_mib", "swap_pss_mib"}
+                    and all(mib(value) for value in pair.values())
+                    for pair in groups.values()
+                ),
+                "invalid process memory",
+            )
+            require(
+                swap is None or (
+                    isinstance(swap, dict) and set(swap) == {"in_pages", "out_pages", "elapsed_ms"}
+                    and all(mib(value) for value in swap.values()) and swap["elapsed_ms"] > 0
+                ),
+                "invalid swap activity",
+            )
         for project in ("production_mib", "staging_mib"):
             usage = snapshot[project]
             require(

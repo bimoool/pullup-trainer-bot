@@ -403,6 +403,7 @@ MEMORY = {
 
 class MemoryTests(unittest.TestCase):
     def test_scoped_read_only_snapshot(self):
+        self.enterContext(patch.object(t, "host_memory", return_value=None))
         ids = [char * 64 for char in "abcd"]
         rows = [f'{cid} "{name}"' for cid, name in zip(ids, MEMORY["production_mib"])]
         stats = [
@@ -423,7 +424,7 @@ class MemoryTests(unittest.TestCase):
             ) as command,
         ):
             result = t.memory_snapshot()
-        self.assertEqual(result, MEMORY)
+        self.assertEqual(result, dict(MEMORY, host=None))
         prod, sample, staging = command.call_args_list
         for call, project in [(prod, "pullup-trainer-bot"), (staging, "pullup-staging")]:
             self.assertEqual(call.args[0][:2], ["docker", "ps"])
@@ -437,6 +438,7 @@ class MemoryTests(unittest.TestCase):
             self.assertLessEqual(call.kwargs["timeout"], 5)
 
     def test_unavailable_is_not_zero_or_a_partial_snapshot(self):
+        self.enterContext(patch.object(t, "host_memory", return_value=None))
         row = b"a" * 64 + b' "app"\n'
         sample = b"a" * 64 + b" 5MiB / 2GiB\n"
         for responses in [
@@ -462,11 +464,44 @@ class MemoryTests(unittest.TestCase):
                     t.memory_snapshot(),
                     dict(
                         MEMORY,
+                        host=None,
                         total_mib=None,
                         swap_used_mib=None,
                         production_mib=None,
                     ),
                 )
+
+    def test_synthetic_host_profile(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "meminfo").write_text("Cached: 4096 kB\nPrivate: 123 kB\n")
+            for pid, label in enumerate(["python3", "python3", "private-worker", "buildkitd"], 1000):
+                entry = root / str(pid)
+                entry.mkdir()
+                (entry / "comm").write_text(label + "\n")
+                (entry / "smaps_rollup").write_text("Pss: 1536 kB\nSwapPss: 512 kB\n")
+            (root / "2000").mkdir()
+            vmstat = root / "vmstat"
+            vmstat.write_text("pswpin 20\npswpout 30\n")
+            with (
+                patch.object(t, "PROC", root),
+                patch.object(t.time, "sleep", side_effect=lambda _: vmstat.write_text("pswpin 22\npswpout 33\n")),
+                patch.object(t.time, "monotonic", side_effect=[1] * 7 + [3]),
+            ):
+                host = t.host_memory()
+            self.assertTrue(host["complete_scan"])
+            self.assertEqual(host["unreadable"], 1)
+            self.assertEqual(host["kernel_mib"], {"Cached": 4})
+            self.assertEqual(host["groups"]["python"], {"pss_mib": 3, "swap_pss_mib": 1})
+            self.assertEqual(host["groups"]["builder"]["pss_mib"], 1)
+            self.assertEqual(host["groups"]["other"]["pss_mib"], 1)
+            self.assertNotIn("private", json.dumps(host).lower())
+            self.assertEqual(host["swap_activity"], {"in_pages": 2, "out_pages": 3, "elapsed_ms": 2000})
+            with patch.object(t, "PROC", root), patch.object(t.time, "monotonic", side_effect=[1, 4]):
+                self.assertFalse(t.process_memory()["complete_scan"])
+            vmstat.unlink()
+            with patch.object(t, "PROC", root):
+                self.assertIsNone(t.host_memory()["swap_activity"])
 
     def test_client_legacy_and_fixed_memory_fields(self):
         def validate(facts, **changes):
@@ -482,6 +517,22 @@ class MemoryTests(unittest.TestCase):
 
         validate({})
         validate({"memory": MEMORY})
+        host = {
+            "complete_scan": True, "unreadable": 0, "kernel_mib": {"Cached": 2},
+            "groups": {"docker": {"pss_mib": 10, "swap_pss_mib": 2}},
+            "swap_activity": {"elapsed_ms": 2000, "in_pages": 1, "out_pages": 0},
+        }
+        validate({"memory": dict(MEMORY, host=host)})
+        validate({"memory": dict(MEMORY, host=None)})
+        for bad in [
+            {"groups": {"private": host["groups"]["docker"]}},
+            {"groups": {"docker": {"pss_mib": True, "swap_pss_mib": 1}}},
+            {"kernel_mib": {"Cached": -1}}, {"kernel_mib": {"unknown": 3}},
+            {"swap_activity": {"private": 1}}, {"complete_scan": 1}, {"unreadable": 4097},
+            {"command": "private"},
+        ]:
+            with self.subTest(bad=bad), self.assertRaises(c.Refused):
+                validate({"memory": dict(MEMORY, host=host | bad)})
         validate({"memory": dict(MEMORY, staging_mib=None, swap_used_mib=0)})
         for change in [
             {"private": 5},
