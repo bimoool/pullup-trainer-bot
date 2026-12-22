@@ -1,10 +1,12 @@
 """Trusted-main controller admission; recovery has no ordinary-dispatcher imports."""
 
+import http.client
 import json
 import os
 import re
 import subprocess
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -209,6 +211,18 @@ def authorize_recovery(api, env, event):
     return number, action, sha, operation, target
 
 
+def post_comment(api, number, body, failure):
+    result = api("POST", f"issues/{number}/comments", {"body": body})
+    require(
+        isinstance(result, dict)
+        and type(result.get("id")) is int
+        and result["id"] > 0
+        and bot_comment(result)
+        and result.get("body") == body,
+        failure,
+    )
+
+
 def reserve_execution(api, number, action, operation, target, run_id):
     marker = f"<!-- pullup-controller-execution-v1:{action}:{operation} -->"
     require(
@@ -218,17 +232,12 @@ def reserve_execution(api, number, action, operation, target, run_id):
         ),
         "EXECUTION_ALREADY_CLAIMED",
     )
-    result = api(
-        "POST",
-        f"issues/{number}/comments",
-        {
-            "body": f"{marker}\nController {action} reserved for `{operation}`; original `{target or operation}`. Run https://github.com/{REPO}/actions/runs/{run_id}. No automatic replay."
-        },
+    body = (
+        f"{marker}\nController {action} reserved for `{operation}`. "
+        f"Original operation `{target or operation}`. "
+        f"Run https://github.com/{REPO}/actions/runs/{run_id}. No automatic replay."
     )
-    require(
-        type(result.get("id")) is int and result["id"] > 0 and bot_comment(result),
-        "EXECUTION_CLAIM_NOT_PERSISTED",
-    )
+    post_comment(api, number, body, "EXECUTION_CLAIM_NOT_PERSISTED")
 
 
 def safe_receipt(raw, sha, operation):
@@ -265,9 +274,21 @@ def github_api(method, path, body=None):
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
-    with urllib.request.urlopen(request, timeout=20) as response:
-        raw = response.read()
-        return json.loads(raw) if raw else None
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            raw = response.read()
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as exc:
+        # Keep the independent status path free of dispatcher dependencies.
+        # Report only fixed stages and the existing bounded HTTP allowlist.
+        from incident_diagnostics import Trace
+
+        trace = Trace()
+        trace.before(method, path)
+        if method == "POST" and body and body.get("body", "").startswith("Controller `"):
+            trace.stage = "RECEIPT_WRITE"
+        print(trace.report(exc))
+        raise
 
 
 def transport(env, action, sha, operation, target):
@@ -358,15 +379,13 @@ def main():
             "next_step": "controller-status-no-replay",
         }
     print(json.dumps(result, sort_keys=True))
-    github_api(
-        "POST",
-        f"issues/{number}/comments",
-        {
-            "body": f"Controller `{action}` / `{operation}` / `{sha}`.\n```json\n"
-            + json.dumps(result, sort_keys=True, indent=2)
-            + f"\n```\nhttps://github.com/{REPO}/actions/runs/{env['GITHUB_RUN_ID']}\nQuery the original operation; never replay adoption."
-        },
+    body = (
+        f"Controller `{action}` / `{operation}` / `{sha}`.\n```json\n"
+        + json.dumps(result, sort_keys=True, indent=2)
+        + f"\n```\nhttps://github.com/{REPO}/actions/runs/{env['GITHUB_RUN_ID']}\n"
+        "Query the original operation. Never replay adoption."
     )
+    post_comment(github_api, number, body, "RECEIPT_NOT_PERSISTED")
     require(result["state"] == "VERIFIED", "OPERATION_NOT_VERIFIED")
 
 
@@ -376,6 +395,7 @@ if __name__ == "__main__":
     except (
         Refused,
         CheckRefused,
+        http.client.HTTPException,
         OSError,
         ValueError,
         KeyError,
