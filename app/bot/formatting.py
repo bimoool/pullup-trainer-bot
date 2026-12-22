@@ -7,9 +7,14 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from app.bot import texts
-from app.db.models import SubscriptionStatus, User
+from app.db.models import Gender, SubscriptionStatus, User
 from app.domain.anomalies import AnomalyFlags
 from app.domain.constants import EquipmentType
+
+GENDER_LABELS = {
+    Gender.MALE: texts.PROFILE_GENDER_MALE,
+    Gender.FEMALE: texts.PROFILE_GENDER_FEMALE,
+}
 
 SUBSCRIPTION_STATUS_LABELS = {
     SubscriptionStatus.NONE: "нет подписки",

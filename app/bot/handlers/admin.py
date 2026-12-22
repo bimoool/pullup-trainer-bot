@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import texts
 from app.bot.formatting import format_subscription_status
-from app.bot.handlers.subscription import _robokassa_available
 from app.bot.keyboards import (
     BOTTOM_MENU_ADMIN,
     admin_broadcast_collect_keyboard,
@@ -716,7 +715,7 @@ async def handle_admin_test_payment(callback: CallbackQuery, session: AsyncSessi
     if settings.paid_course_enabled:
         await callback.answer(texts.LEGACY_SALES_PAUSED, show_alert=True)
         return
-    if not _robokassa_available():
+    if not settings.robokassa_available:
         await callback.answer(texts.ADMIN_TEST_PAYMENT_UNAVAILABLE, show_alert=True)
         return
 

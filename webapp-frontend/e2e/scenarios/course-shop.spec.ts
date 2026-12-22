@@ -7,10 +7,8 @@ const html = readFileSync(new URL("../../../app/web/shop.html", import.meta.url)
   .replace("<!-- documents -->", 'Продавец — Тестовый продавец. <a href="https://docs.example.org/course.pdf">Оферта, чек и возврат</a> · <a href="https://docs.example.org/privacy.pdf">Обработка данных</a>');
 const site = "https://shop.example.org";
 
-test("Возврат с кассы проверяет тот же заказ даже после перезагрузки", async ({ page }) => {
-  const invoices: string[] = [];
-  let paid = false;
-  await page.setViewportSize({ width: 320, height: 700 });
+test("Неоднозначный номер заказа не подменяется последним даже после обновления", async ({ page }) => {
+  const calls: string[] = [];
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (url.hostname === "telegram.org") {
@@ -19,27 +17,58 @@ test("Возврат с кассы проверяет тот же заказ д�
     if (url.origin === site && url.pathname === "/return") {
       return route.fulfill({ contentType: "text/html", body: html });
     }
-    if (url.origin === site && url.pathname === "/status") {
-      invoices.push(route.request().postDataJSON().invoice);
-      return route.fulfill({ json: { state: paid ? "confirmed" : "pending" } });
+    if (route.request().method() === "POST") {
+      calls.push(url.pathname);
+      return route.fulfill({ json: { state: "confirmed" } });
     }
     return route.abort();
   });
-  await page.goto(site + "/return?InvId=77&success=1");
-  await expect(page.getByText(/Ждём подтверждения/)).toBeVisible();
-  await expect(page.getByRole("link", { name: "Открыть тренировки" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /Оплатить/ })).toHaveCount(0);
-  await expect(page).toHaveURL(site + "/return");
-  await page.reload();
-  await expect(page.getByText(/Ждём подтверждения/)).toBeVisible();
-  paid = true;
-  await page.getByRole("button", { name: "Проверить оплату" }).click();
-  await expect(page.getByRole("link", { name: "Открыть тренировки" })).toHaveAttribute(
-    "href", "https://t.me/course_test_bot?start=course"
-  );
-  expect(invoices).toEqual(["77", "77", "77"]);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  for (const query of ["InvId=78&invID=77", "INVID=", "invId=bad", "InvId=0", "InvId=9223372036854775808"]) {
+    await page.goto(site + "/return?" + query);
+    await expect(page).toHaveURL(site + "/return");
+    await page.reload();
+    await expect(page.getByRole("status")).toContainText("Не удалось определить номер заказа");
+    await expect(page.getByRole("link", { name: "Открыть тренировки" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Помощь с оплатой" })).toBeVisible();
+    expect(calls).toEqual([]);
+  }
 });
+
+for (const [query, invoice] of [["InvId=77", "77"], ["invid=9223372036854775807", "9223372036854775807"], ["", null]] as const) {
+  test(`Возврат с кассы проверяет тот же заказ после перезагрузки (${query || "последний"})`, async ({ page }) => {
+    const invoices: (string | null)[] = [];
+    let paid = false;
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.route("**/*", (route) => {
+      const url = new URL(route.request().url());
+      if (url.hostname === "telegram.org") {
+        return route.fulfill({ contentType: "text/javascript", body: "signedIn({id: 42});" });
+      }
+      if (url.origin === site && url.pathname === "/return") {
+        return route.fulfill({ contentType: "text/html", body: html });
+      }
+      if (url.origin === site && url.pathname === "/status") {
+        invoices.push(route.request().postDataJSON().invoice);
+        return route.fulfill({ json: { state: paid ? "confirmed" : "pending" } });
+      }
+      return route.abort();
+    });
+    await page.goto(site + "/return" + (query ? "?" + query + "&success=1" : ""));
+    await expect(page.getByText(/Ждём подтверждения/)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Открыть тренировки" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Оплатить/ })).toHaveCount(0);
+    await expect(page).toHaveURL(site + "/return");
+    await page.reload();
+    await expect(page.getByText(/Ждём подтверждения/)).toBeVisible();
+    paid = true;
+    await page.getByRole("button", { name: "Проверить оплату" }).click();
+    await expect(page.getByRole("link", { name: "Открыть тренировки" })).toHaveAttribute(
+      "href", "https://t.me/course_test_bot?start=course"
+    );
+    expect(invoices).toEqual([invoice, invoice, invoice]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  });
+}
 
 test("После истечения входа повторно проверяется тот же заказ без новой оплаты", async ({ page }) => {
   const calls: unknown[] = [];

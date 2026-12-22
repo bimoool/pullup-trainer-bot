@@ -18,7 +18,7 @@ from app.services.grants import CheckoutInProgress, GrantService
 from app.services.robokassa import RobokassaService
 from app.services.stars import StarsService
 from app.web.db import get_session
-from app.web.shop import app
+from app.web.shop import _limiter, app
 from tests.test_services.test_robokassa_service import FakeRobokassaClient
 
 pytestmark = pytest.mark.usefixtures("published_course_terms")
@@ -39,6 +39,7 @@ def login(uid=71555, *, age=3):
 
 @pytest.fixture
 async def shop(session, monkeypatch):
+    _limiter.reset()  # Each isolated database starts with a new buyer, often using the same ID.
     monkeypatch.setattr(settings, "paid_course_enabled", True)
     monkeypatch.setattr(settings, "course_shop_origin", ORIGIN)
     monkeypatch.setattr(settings, "bot_username", "course_test_bot")
@@ -275,7 +276,38 @@ async def test_pilot_limits_bot_and_miniapp_before_registration(shop, session, m
         assert (await users.get_or_register(uid)).paid_course == enabled
 
 
-@pytest.mark.parametrize("audience", ["", " ", "all,", "12,,13", "0", "123,broken"])
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("robokassa_password_1", "  "),
+        ("robokassa_password_2", "  "),
+        ("robokassa_merchant_login", "  "),
+        ("course_privacy_url", "https://DOCS.example.org/course.pdf"),
+        ("course_privacy_url", "https://shop.example.org./privacy.pdf"),
+        ("course_privacy_url", "https://docs.example.org/a/../course.pdf"),
+        ("course_shop_origin", "https://shop.example.org."),
+    ],
+)
+async def test_bad_store_configuration_blocks_new_sales_only(shop, monkeypatch, key, value):
+    monkeypatch.setattr(settings, key, value)
+    assert (await shop.get("/health")).status_code == 404
+    assert (await shop.post("/checkout", json={"login": login()})).status_code == 404
+    expected = 404 if key == "course_shop_origin" else 200
+    assert (await shop.get("/return")).status_code == expected
+    assert (await shop.post("/status", json={"login": login()})).status_code == expected
+
+
+async def test_store_host_case_is_ignored_but_origin_is_still_checked(shop, monkeypatch):
+    monkeypatch.setattr(settings, "course_shop_origin", "HTTPS://SHOP.Example.org")
+    assert (await shop.get("/health")).status_code == 200
+    assert (await shop.post("/checkout", json={"login": login()})).status_code == 200
+    other = {"Origin": "https://shop.example.org.evil.invalid"}
+    assert (await shop.post("/checkout", json={"login": login()}, headers=other)).status_code == 403
+    monkeypatch.setattr(settings, "mini_app_url", "https://shop.example.org./mini")
+    assert (await shop.get("/health")).status_code == 404
+
+
+@pytest.mark.parametrize("audience", ["", " ", "all,", "12,,13", "0", "123,broken", "71555,9223372036854775808"])
 async def test_invalid_course_audience_fails_closed(shop, monkeypatch, audience):
     monkeypatch.setattr(settings, "course_pilot_ids", audience)
     assert (await shop.get("/health")).status_code == 404

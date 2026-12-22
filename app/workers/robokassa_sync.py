@@ -28,7 +28,7 @@ async def sync_robokassa_payments(bot: Bot) -> None:
     Для проверки нужны логин и пароль №2. Возраст счёта не меняет его статус."""
     async with async_session_factory() as session:
         payments = PendingPaymentRepository(session)
-        if not settings.robokassa_merchant_login or not settings.robokassa_password_2:
+        if not settings.robokassa_polling_configured:
             pending = await payments.count_pending_robokassa()
             if pending:
                 logger.error("robokassa_sync: polling unavailable pending=%d", pending)

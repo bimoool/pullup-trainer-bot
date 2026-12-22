@@ -1,4 +1,6 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 
 from aiogram import F, Router
 from aiogram.types import BufferedInputFile, CallbackQuery
@@ -22,7 +24,6 @@ from app.domain.reports import (
     epley_progress,
     weekly_summary,
 )
-from app.services.export import build_export_workbook
 from app.services.program_access import ProgramAccessService
 
 router = Router()
@@ -102,7 +103,9 @@ async def handle_export_xlsx(callback: CallbackQuery, session: AsyncSession) -> 
     all_sets = await WorkoutSetRepository(session).list_for_user(user.id)
     set_numbers = {workout_set.id: workout_set.set_number for workout_set in all_sets}
 
-    buffer = build_export_workbook(records, baselines, set_numbers)
+    # Keep the first import off the event loop, and the ORM records on it.
+    export = await asyncio.to_thread(import_module, "app.services.export")
+    buffer = export.build_export_workbook(records, baselines, set_numbers)
     filename = f"pullup-trainer-{datetime.now(UTC):%Y-%m-%d}.xlsx"
     await callback.message.answer_document(
         BufferedInputFile(buffer.read(), filename=filename), caption=texts.EXPORT_READY,

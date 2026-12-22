@@ -1,28 +1,25 @@
+import asyncio
 import math
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
-from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from init_data_py import InitData
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.assets import OFERTA_PDF_PATH
 from app.bot import texts
 from app.bot.formatting import (
+    GENDER_LABELS,
     calculate_age,
     format_block_result,
     format_elective_result,
     format_equipment_label,
     format_subscription_status,
 )
-from app.bot.handlers.menu import _GENDER_LABELS, OFERTA_PDF_PATH
-from app.bot.handlers.payments_stars import create_course_invoice
-from app.bot.handlers.subscription import _robokassa_available
-from app.bot.handlers.workout_edit import _is_editable
 from app.bot.timezones import TIMEZONE_DISPLAY_LABELS, format_timezone_label
 from app.config import settings
 from app.db.models import ActiveTimerType, BlockType, BodyMetric, Gender, SubscriptionStatus, User
@@ -97,7 +94,11 @@ from app.services.stars import StarsService
 from app.services.subscription import SubscriptionService
 from app.services.training_analytics import resolve_timezone
 from app.services.workout_deletion import delete_cascade_workout, delete_noncascade_workout
-from app.services.workout_log import WorkoutLogService, ensure_active_workout_set
+from app.services.workout_log import (
+    WorkoutLogService,
+    ensure_active_workout_set,
+    is_history_editable,
+)
 from app.web.auth import get_validated_init_data
 from app.web.db import get_session
 from app.web.routes_v2 import _require_premium_feature, _subscription_required
@@ -530,7 +531,7 @@ async def get_profile(
         weight_kg=user.weight_kg,
         height_cm=user.height_cm,
         gender=user.gender.value if user.gender is not None else None,
-        gender_label=_GENDER_LABELS[user.gender] if user.gender is not None else None,
+        gender_label=GENDER_LABELS[user.gender] if user.gender is not None else None,
         birth_date=user.birth_date.isoformat() if user.birth_date is not None else None,
         age=age,
         timezone=user.timezone,
@@ -1447,8 +1448,18 @@ async def get_subscription(
             "что наступит раньше. Продление добавляет 30 дней без отсрочки. Поддержка — /paysupport."
             if course else texts.PRICING_TEXT
         ),
-        robokassa_available=not course and _robokassa_available(),
+        robokassa_available=not course and settings.robokassa_available,
     )
+
+
+def _stars_dependencies():
+    # The Telegram SDK and its handlers are only needed for a Stars checkout.
+    from aiogram import Bot
+    from aiogram.exceptions import TelegramAPIError
+
+    from app.bot.handlers.payments_stars import create_course_invoice
+
+    return Bot, TelegramAPIError, create_course_invoice
 
 
 @router.post("/subscription/stars", response_model=PaymentLinkResponse)
@@ -1465,6 +1476,7 @@ async def pay_course(
         or await payment_pending(session, user.id, now=datetime.now(UTC))
     ):
         raise HTTPException(status.HTTP_409_CONFLICT, "Check current subscription")
+    Bot, TelegramAPIError, create_course_invoice = await asyncio.to_thread(_stars_dependencies)
     try:
         async with Bot(token=settings.bot_token) as bot:
             url = await create_course_invoice(bot, user, session)
@@ -1495,7 +1507,7 @@ async def pay_subscription(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not onboarded")
     if settings.paid_course_enabled or user.paid_course:
         raise HTTPException(status.HTTP_409_CONFLICT, "Legacy payments unavailable")
-    if not _robokassa_available():
+    if not settings.robokassa_available:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Robokassa is not configured")
 
     client = RobokassaClient(
@@ -1510,7 +1522,7 @@ async def pay_subscription(
 @router.get("/oferta.pdf")
 async def get_oferta_pdf() -> FileResponse:
     """Тот же файл, что бот отправляет по кнопке "Тарифы и реквизиты"
-    (app/bot/handlers/menu.py::OFERTA_PDF_PATH) — раздаётся напрямую с
+    (app/assets/__init__.py::OFERTA_PDF_PATH) — раздаётся напрямую с
     диска, не дублируется (issue #57, п.2). Публичный, без initData:
     тот же уровень доступа, что у текста PRICING_TEXT в /api/subscription,
     которое тоже отдаётся без проверки подписки/онбординга."""
@@ -1555,16 +1567,6 @@ def _history_block_detail(block) -> HistoryBlockDetail:
     )
 
 
-def _history_is_editable(workout) -> bool:
-    """Тренировки цепочки каскада (_is_editable) ИЛИ внесённые не в цепочку
-    (бэкдейт/свободные, participates_in_cascade=False) — issue #106
-    добавляет второй случай, раньше такие записи не редактировались вовсе.
-    Правка идёт разными методами репозитория в зависимости от ветки (см.
-    edit_history_workout), но сам факт "редактируется" — один на оба
-    случая."""
-    return _is_editable(workout) or not workout.participates_in_cascade
-
-
 @router.get("/history/{workout_id}", response_model=HistoryEditDetailResponse)
 async def get_history_workout(
     workout_id: int,
@@ -1588,7 +1590,7 @@ async def get_history_workout(
     return HistoryEditDetailResponse(
         workout_id=workout.id,
         performed_at=workout.performed_at.date().isoformat(),
-        is_editable=_history_is_editable(workout),
+        is_editable=is_history_editable(workout),
         comment=workout.comment,
         is_free_entry=workout.is_free_entry,
         block_a=_history_block_detail(block_a),
@@ -1632,7 +1634,7 @@ async def edit_history_workout(
     workout = await workouts.get_by_id(workout_id)
     if workout is None or workout.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workout not found")
-    if not _history_is_editable(workout):
+    if not is_history_editable(workout):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Workout is not editable")
 
     is_cascade = workout.participates_in_cascade
@@ -1771,8 +1773,8 @@ async def delete_history_workout(
     workout = await WorkoutRepository(session).get_by_id(workout_id)
     if workout is None or workout.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workout not found")
-    if not _history_is_editable(workout):
-        # Та же граница допустимости, что и у правки (_history_is_editable) —
+    if not is_history_editable(workout):
+        # Та же граница допустимости, что и у правки (is_history_editable) —
         # в частности, отсекает ещё не завершённую (STARTED) живую тренировку:
         # у неё participates_in_cascade=True, но sequence_number ещё не
         # выставлен, recalculate_cascade_on_delete не смог бы найти её позицию

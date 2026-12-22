@@ -504,7 +504,7 @@ def paywall_keyboard(*, robokassa_available: bool = False) -> InlineKeyboardMark
     # Tribute убран целиком (отказ в верификации продавца) — Робокасса
     # теперь единственный канал оплаты картой. Кнопка появляется только
     # когда заданы все три ключа (без них ссылка на оплату была бы
-    # гарантированно нерабочей, см. _robokassa_available в subscription.py).
+    # гарантированно нерабочей, см. settings.robokassa_available).
     builder = InlineKeyboardBuilder()
     builder.button(text="⭐ Оплатить Stars", callback_data="pay_stars")
     if robokassa_available:
