@@ -18,7 +18,7 @@ from app.db.repositories.grants import GrantRepository
 from app.db.repositories.users import UserRepository
 from app.services.course_pass import CoursePassService
 from app.services.grants import CheckoutInProgress, GrantService
-from app.services.sales import local_date
+from app.services.sales import access_details
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -171,13 +171,12 @@ async def decide(callback: CallbackQuery, session: AsyncSession) -> None:
     await session.commit()
     text = _STATUS[grant.status]
     markup = None
-    if grant.status == GrantStatus.APPROVED and user.activation_deadline_at is not None:
-        deadline = local_date(user, user.activation_deadline_at)
-        text += (
-            f" Сделай замер до {deadline}. Если отложишь его дольше, срок начнётся автоматически."
-            if user.activation_deadline_at > datetime.now(UTC) else " Срок уже идёт. Сделай первый замер."
-        )
-        markup = _button("Начать замер", "course_measure")
+    if grant.status == GrantStatus.APPROVED:
+        text = f"Грант одобрен! {access_details(user, now=datetime.now(UTC))}"
+        if user.pending_days:
+            markup = _button("Начать замер", "course_measure")
+        else:
+            markup = _button("Открыть тренировки", "course_measure")
     await _notify(callback.bot, user.telegram_id, text, markup)
     await callback.answer("Решение сохранено.")
     await callback.message.edit_text(

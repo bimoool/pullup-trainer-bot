@@ -7,7 +7,7 @@
 *{box-sizing:border-box}body{margin:0;background:#101915;color:#f5fff7;font:17px/1.5 system-ui,sans-serif}
 main{width:min(100%,520px);margin:5vh auto;padding:24px}header{font-weight:800;letter-spacing:.13em;color:#bbfc67}
 h1{font-size:clamp(34px,8vw,52px);line-height:1.04;letter-spacing:-.04em}
-section{padding:22px;border-radius:22px;background:#1f3029;margin:24px 0}
+section{display:flex;flex-direction:column;padding:22px;border-radius:22px;background:#1f3029;margin:24px 0}
 strong{font-size:36px}small{color:#c4d2c9;display:block;font-size:15px}
 button{color:#0a1a0d;background:#bbfc67;border:none;border-radius:14px;font:inherit;font-weight:700;width:100%;padding:16px;cursor:pointer}
 a{color:#bbfc67}#open{display:block;text-align:center;padding:12px;background:#bbfc67;color:#101915;border-radius:14px;font-weight:700;text-decoration:none}
@@ -20,29 +20,40 @@ button:disabled{opacity:.6}p{margin:16px 0}#status{white-space:pre-line}
   section{margin:16px 0;padding:16px}p{margin:12px 0}
   body{font-size:16px}small{font-size:14px}
 }
+#login{text-align:center}#docs{order:1}#pay{order:2}#login:not([hidden]){margin:12px 0}
+#other{padding:12px}#back{display:block;margin-bottom:12px}#back[hidden]{display:none}
+@media(max-width:360px){
+  main{padding:12px}h1{font-size:30px;margin:12px 0}
+  section{margin:12px 0;padding:12px}p{margin:8px 0}
+  body{font-size:15px;line-height:1.4}strong{font-size:30px}
+}
 </style>
 <main>
 <header>ТУРНИКМЭН</header>
 <h1 id="title">Месяц подтягиваний</h1>
 <div id="intro">
-<p>Две основные тренировки в неделю. Программа подберёт нагрузку, покажет подходы и отмерит отдых.</p>
+<p>Первое подтягивание или ещё один чистый повтор? Турникмэн подберёт нагрузку на два занятия в неделю. Можно начать с резиной.</p>
 </div>
 <section>
 <div id="pricing">
 <strong>__PRICE__ ₽</strong> за 30 дней
 <small>Один платёж через Робокассу. Без автопродления.<br>Планируемая цена — 3&nbsp;000&nbsp;₽.</small>
-<p id="general">При первой покупке без замера у тебя до 14 дней на старт. При продлении оплаченные дни сохранятся.</p>
+<p id="general">Первый месяц начнётся с замера или через 14 суток после оплаты, что наступит раньше.</p>
 </div>
-<p id="status" role="status">Войди с тем же аккаунтом Telegram, чтобы проверить доступ и условия до оплаты. Вход бесплатный.</p>
-<small id="docs"><!-- documents --></small>
-<button hidden id="pay" type="button">Оплатить __PRICE__ ₽</button>
+<p id="status" role="status">Войди с аккаунтом Telegram, в котором будешь заниматься.</p>
+<button id="other" hidden type="button">Войти с другим аккаунтом</button>
+<a id="back" hidden href="/">К условиям курса, если деньги не списаны</a>
 <button hidden id="check" type="button">Проверить оплату</button>
 <a id="open" hidden href="https://t.me/__BOT__?start=course">Открыть тренировки</a>
+<small id="docs"><!-- documents --></small>
+<button hidden id="pay" type="button">Оплатить __PRICE__ ₽</button>
 <script>
 const statusLine = document.getElementById("status");
 const pay = document.getElementById("pay");
 const check = document.getElementById("check");
 const openCourse = document.getElementById("open");
+const otherAccount = document.getElementById("other");
+const back = document.getElementById("back");
 const returned = location.pathname === "/return";
 // Keep the full database ID as a string, including values beyond Number.MAX_SAFE_INTEGER.
 const ids = [...new URLSearchParams(location.search)]
@@ -65,13 +76,23 @@ if (returned) {
   }
 }
 let loginData, action;
-function requestLogin() {
+let checkingOrder = returned;
+const source = new URLSearchParams(location.search).get("source");
+const quoteUrl = !returned && ["video", "profile"].includes(source)
+  ? "/checkout?source=" + source : "/checkout";
+function requestLogin(switchAccount = false) {
+  otherAccount.hidden = back.hidden = true;
   loginData = action = null;
   pay.hidden = check.hidden = openCourse.hidden = true;
-  statusLine.textContent = "Войди ещё раз с тем же аккаунтом Telegram. Повторно платить не нужно.";
+  statusLine.textContent = switchAccount
+    ? "Войди с аккаунтом, с которого оформил заказ. Повторно платить не нужно."
+    : "Войди ещё раз с тем же аккаунтом Telegram. Повторно платить не нужно.";
   document.getElementById("login").hidden = false;
 }
+otherAccount.addEventListener("click", () => requestLogin(true));
 async function checkStatus() {
+  otherAccount.hidden = back.hidden = true;
+  checkingOrder = true;
   check.disabled = true;
   pay.hidden = true;
   openCourse.hidden = true;
@@ -86,17 +107,18 @@ async function checkStatus() {
     const {state} = await response.json();
     const copy = {
       confirmed:"Оплата подтверждена. Открой бота и нажми «Старт», чтобы перейти к тренировкам.",
-      pending:"Ждём подтверждения. Если деньги списаны, не плати повторно. Проверь через 10 минут. Если статус не изменится, напиши в поддержку.",
+      pending:"Ждём подтверждения. Если деньги списаны, не плати повторно. Проверь через 10 минут. Понадобится снова войти с тем же аккаунтом. Если статус не изменится, напиши в поддержку.",
       failed:"Заказ не оплачен или отменён. Если деньги списаны, обратись в поддержку.",
-      unknown:"Не нашли заказ. Проверь, с какого аккаунта сделана покупка. Если деньги списаны, обратись в поддержку."
+      unknown:"Не нашли заказ в этом аккаунте. Проверь, с какого аккаунта сделана покупка. Если деньги списаны, не плати повторно. Напиши в поддержку."
     };
     statusLine.textContent = (invoice && returned ? "" : "Последний заказ. ") + (copy[state] || copy.unknown);
     check.hidden = state !== "pending";
     openCourse.hidden = state !== "confirmed";
-    if (state === "pending" && action?.startsWith("resume-")) pay.hidden = false;
+    otherAccount.hidden = state !== "unknown";
+    back.hidden = state !== "failed";
   } catch {
-    check.hidden = true;
-    statusLine.textContent = "Обнови страницу и войди снова для проверки. Повторно платить не нужно.";
+    check.hidden = false;
+    statusLine.textContent = "Не удалось проверить заказ. Попробуй проверить ещё раз. Повторно платить не нужно.";
   } finally {
     check.disabled = false;
   }
@@ -106,7 +128,7 @@ async function checkout() {
   pay.disabled = true;
   check.hidden = true;
   try {
-    const response = await fetch("/checkout", {
+    const response = await fetch(action ? "/checkout" : quoteUrl, {
       method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({login:loginData, action})
     });
@@ -141,9 +163,10 @@ function signedIn(user) {
   action = null;
   document.getElementById("login").hidden = true;
   document.getElementById("general").hidden = true;
+  document.getElementById("intro").hidden = true;
   document.getElementById("pricing").hidden = true;
   statusLine.textContent = "Проверяем доступ…";
-  if (returned) checkStatus(); else checkout();
+  if (checkingOrder) checkStatus(); else checkout();
 }
 pay.addEventListener("click", checkout);
 </script>

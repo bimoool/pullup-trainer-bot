@@ -133,3 +133,57 @@ for (const retained of [true, false]) {
     }
   });
 }
+
+test("Вход виден без прокрутки на небольшом телефоне", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname === "telegram.org") {
+      return route.fulfill({ contentType: "text/javascript", body:
+        "document.getElementById('login').innerHTML = '<div style=\"height:40px\">Войти</div>';" });
+    }
+    if (url.origin === site && url.pathname === "/") {
+      return route.fulfill({ contentType: "text/html", body: html });
+    }
+    return route.abort();
+  });
+  await page.goto(site + "/");
+  await expect(page.getByText("Войти", { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("button", { name: /Оплатить/ })).toHaveCount(0);
+});
+
+test("Другой аккаунт проверяет тот же заказ, возврат к условиям возможен только после отказа", async ({ page }) => {
+  const calls: unknown[] = [];
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname === "telegram.org") {
+      return route.fulfill({ contentType: "text/javascript", body: `
+        let account = 0;
+        const login = document.createElement('button');
+        login.textContent = 'Войти в Telegram';
+        login.onclick = () => signedIn({ id: ++account });
+        document.getElementById('login').append(login);
+      ` });
+    }
+    if (url.origin === site && url.pathname === "/return") {
+      return route.fulfill({ contentType: "text/html", body: html });
+    }
+    if (url.origin === site && route.request().method() === "POST") {
+      const { login, invoice } = route.request().postDataJSON();
+      calls.push([url.pathname, login.id, invoice]);
+      return route.fulfill({ json: { state: login.id === 1 ? "unknown" : "failed" } });
+    }
+    return route.abort();
+  });
+  await page.goto(site + "/return?InvId=77");
+  const signIn = page.getByRole("button", { name: "Войти в Telegram" });
+  await signIn.click();
+  const back = page.getByRole("link", { name: /К условиям курса/ });
+  await expect(page.getByText(/не нашли заказ/i)).toBeVisible();
+  await expect(back).toHaveCount(0);
+  await page.getByRole("button", { name: "Войти с другим аккаунтом" }).click();
+  await signIn.click();
+  await expect(back).toHaveAttribute("href", "/");
+  await expect(page.getByRole("button", { name: /Оплатить/ })).toHaveCount(0);
+  expect(calls).toEqual([["/status", 1, "77"], ["/status", 2, "77"]]);
+});

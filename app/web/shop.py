@@ -166,7 +166,7 @@ async def order(request: Request, session=Depends(get_session, scope="function")
     )
     quote = await checkout(
         session, client, telegram_id=uid, authenticated_at=authenticated_at,
-        now=now, action=action,
+        now=now, action=action, source=request.query_params.get("source"),
     )
     return JSONResponse(
         {"terms": quote.terms, "action": quote.action, "url": quote.url}, headers=_HEADERS,

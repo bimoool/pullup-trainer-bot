@@ -81,6 +81,12 @@ async def test_990_reuses_open_order_and_activates_from_measurement(shop, sessio
     payments = PendingPaymentRepository(session)
     assert not await payments.list_pending()
     user = await UserRepository(session).get_by_telegram_id(identity["id"])
+    from app.db.repositories.events import EventRepository
+
+    events = await EventRepository(session).list_for_user(user.id)
+    assert [e.payload for e in events if e.event_type == "course_shop_quote"] == [
+        {"kind": "first", "source": "direct"}
+    ]
     stars = StarsService(session)
     payload = await stars.issue(user)
     data = {"login": identity, "action": "first"}
@@ -338,3 +344,17 @@ async def test_emergency_pause_keeps_paid_registration_access_and_status(shop, s
     client.statuses[order.id] = "paid"
     assert await RobokassaService(session, client).sync_pending_payments(now=datetime.now(UTC)) == 1
     assert (await shop.post("/status", json={"login": login(), "invoice": str(order.id)})).json()["state"] == "confirmed"
+
+
+@pytest.mark.parametrize("source,expected", [("video", "video"), ("profile", "profile"), ("arbitrary", "direct")])
+async def test_quote_records_only_fixed_sources(shop, session, source, expected):
+    from app.db.repositories.events import EventRepository
+
+    identity = login()
+    response = await shop.post(f"/checkout?source={source}", json={"login": identity})
+    assert response.status_code == 200 and not response.json()["url"]
+    user = await UserRepository(session).get_by_telegram_id(identity["id"])
+    events = await EventRepository(session).list_for_user(user.id)
+    assert [e.payload for e in events if e.event_type == "course_shop_quote"] == [
+        {"kind": "first", "source": expected}
+    ]

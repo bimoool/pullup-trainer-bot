@@ -15,6 +15,7 @@ async function openOffer(page: Page, { native = false, late = false } = {}) {
   } }));
   await page.route("**/api/subscription", (route) => route.fulfill({ json: {
     is_onboarded: false, paid_course: true, can_purchase: !granted, baseline_required: true,
+    can_apply_grant: !granted, bot_url: "https://t.me/course_test_bot",
     course_seller: "Тестовый продавец", course_offer_url: "https://docs.example.org/course.pdf",
     course_privacy_url: "https://docs.example.org/privacy.pdf",
     price_stars: 500, days: 30, has_access: false, expires_at: granted ? "2030-08-13" : null,
@@ -219,4 +220,32 @@ test("Участник вне пилота сохраняет доступ бе�
   await expect(page.getByText(/paysupport/)).toBeVisible();
   await expect(page.getByRole("button", { name: /Оплатить|Открыть текст оферты/ })).toHaveCount(0);
   await expect(page.getByText(/Оплата картой|₽|⭐/)).toHaveCount(0);
+});
+
+test("Сервер определяет срок, грант и часовой пояс даже без замера", async ({ page }) => {
+  await page.route("**/api/subscription", (route) => route.fulfill({ json: {
+    is_onboarded: true, paid_course: true, can_purchase: true, has_access: false, status: "none",
+    first_pass_eligible: false, baseline_required: true, can_apply_grant: true,
+    bot_url: "https://t.me/course_test_bot", price_stars: 500, days: 30,
+    sales_timezone: "Екатеринбург (UTC+5)", sales_messages_enabled: false,
+  } }));
+  await openMemberSubscription(page);
+  await expect(page.getByText(/Срок начнётся сразу после оплаты/)).toBeVisible();
+  await expect(page.getByText(/14 дней/)).toHaveCount(0);
+  await expect(page.getByText(/выключены.*Екатеринбург/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Подать заявку на грант" })).toBeVisible();
+});
+
+test("При неясном результате Stars повторная покупка недоступна до сверки", async ({ page }) => {
+  const checkout = await openOffer(page);
+  // An invoice is already open and grant applications are suppressed.
+  await expect(page.getByRole("button", { name: "Подать заявку на грант" })).toHaveCount(0);
+  await checkout.closeInvoice("failed");
+  await expect(page.getByText(/Telegram не подтвердил оплату/)).toBeVisible();
+  await expect(checkout.buy).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Подать заявку на грант" })).toHaveCount(0);
+  checkout.grant();
+  await page.getByRole("button", { name: "Проверить доступ" }).click();
+  await expect(page.getByLabel("Сколько подтягиваний вышло?")).toBeVisible();
+  expect(checkout.invoices()).toBe(1);
 });

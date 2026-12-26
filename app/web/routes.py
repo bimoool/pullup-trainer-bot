@@ -20,7 +20,7 @@ from app.bot.formatting import (
     format_equipment_label,
     format_subscription_status,
 )
-from app.bot.timezones import TIMEZONE_DISPLAY_LABELS, format_timezone_label
+from app.bot.timezones import TIMEZONE_DISPLAY_LABELS, format_timezone_label, resolve_timezone
 from app.config import settings
 from app.db.models import ActiveTimerType, BlockType, BodyMetric, Gender, SubscriptionStatus, User
 from app.db.repositories.achievements import AchievementRepository
@@ -29,6 +29,7 @@ from app.db.repositories.baselines import BaselineRepository
 from app.db.repositories.body_metrics import BodyMetricRepository, LastBodyMetricError
 from app.db.repositories.elective_workouts import ElectiveWorkoutRepository
 from app.db.repositories.equipment_items import EquipmentItemRepository
+from app.db.repositories.grants import GrantRepository
 from app.db.repositories.leaderboard import LeaderboardRepository
 from app.db.repositories.training_sessions import TrainingSessionRepository
 from app.db.repositories.users import UserRepository
@@ -85,14 +86,14 @@ from app.domain.wsf import WsfRankThreshold, calculate_wsf_status
 from app.services.course_continuity import has_active_v56_plan
 from app.services.course_pass import CoursePassService
 from app.services.elective_log import ElectiveLogService, ElectiveUnavailable
+from app.services.grants import GrantService
 from app.services.onboarding import OnboardingService
 from app.services.plan_spacing import MainSpacingService, gap_readiness
 from app.services.program_access import ProgramAccessService, SubscriptionRequiredError
 from app.services.robokassa import RobokassaClient, RobokassaService
-from app.services.sales import payment_pending
+from app.services.sales import payment_pending, purchase_start
 from app.services.stars import StarsService
 from app.services.subscription import SubscriptionService
-from app.services.training_analytics import resolve_timezone
 from app.services.workout_deletion import delete_cascade_workout, delete_noncascade_workout
 from app.services.workout_log import (
     WorkoutLogService,
@@ -1413,14 +1414,28 @@ async def get_subscription(
             expires_at=expires_at, has_access=has_access, price_rub=None, days=0,
             pricing_text_html=texts.LEGACY_SALES_PAUSED, robokassa_available=False,
         )
+    pricing = texts.PRICING_TEXT
     if course:
-        if user and await payment_pending(session, user.id, now=datetime.now(UTC)):
+        now = datetime.now(UTC)
+        pricing = status_label or ""
+        if user and settings.course_sales_allowed(user.telegram_id):
+            course["sales_timezone"] = format_timezone_label(resolve_timezone(user.timezone).key)
+            course["sales_messages_enabled"] = user.sales_consent_at is not None
+        if user and await payment_pending(session, user.id, now=now):
             course.update(payment_pending=True, can_purchase=False, price_stars=None)
         else:
             course["can_purchase"] = settings.course_sales_allowed(init_data.user.id) and (
-                user is None or StarsService.can_purchase(user, now=datetime.now(UTC))
+                user is None or StarsService.can_purchase(user, now=now)
             )
         if course["can_purchase"]:
+            first_pass = user is None or await CoursePassService(session).is_first_pass(user, now=now)
+            course["first_pass_eligible"] = first_pass
+            course["can_apply_grant"] = bool(
+                user and GrantService.eligible(user, now=now)
+                and not await GrantRepository(session).for_user(user.id)
+            )
+            timing = "Продление добавляет 30 дней к текущему сроку." if has_access else purchase_start(first_pass)
+            pricing = f"Разовая оплата — {COURSE_PRICE_XTR} ⭐. {timing} Поддержка — /paysupport."
             course.update(
                 course_seller=settings.course_seller,
                 course_offer_url=settings.course_offer_url, course_privacy_url=settings.course_privacy_url,
@@ -1432,7 +1447,7 @@ async def get_subscription(
         course["baseline_required"] = user is None or (
             user.onboarding_completed_at is None and await BaselineRepository(session).get_latest_for_user(user.id) is None
         )
-        if user and user.pending_days and CoursePassService.has_access_or_reserved(user, now=datetime.now(UTC)):
+        if user and user.pending_days and CoursePassService.has_access_or_reserved(user, now=now):
             status_label = "Пора сделать первый замер" if not course["activation_deadline_at"] else "Ожидаем первый замер"
     return SubscriptionResponse(
         **course,
@@ -1443,11 +1458,7 @@ async def get_subscription(
         has_access=has_access,
         price_rub=None if course else SUBSCRIPTION_PRICE_RUB,
         days=SUBSCRIPTION_DAYS,
-        pricing_text_html=(status_label or "") if course.get("returning_member") and has_access else (
-            f"Разовая оплата — {COURSE_PRICE_XTR} ⭐. Первый доступ на 30 дней с замера или через 14 дней после покупки, "
-            "что наступит раньше. Продление добавляет 30 дней без отсрочки. Поддержка — /paysupport."
-            if course else texts.PRICING_TEXT
-        ),
+        pricing_text_html=pricing,
         robokassa_available=not course and settings.robokassa_available,
     )
 

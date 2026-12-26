@@ -13,6 +13,25 @@ class SalesRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
 
+    async def rate_limited(self, now: datetime) -> bool:
+        # RetryAfter applies across recipients, scheduler ticks and restarts.
+        paused = exists().where(
+            Event.event_type == "course_message_rate_limited",
+            Event.payload["retry_until"].as_float() > now.timestamp(),
+        )
+        return bool(await self._session.scalar(select(paused)))
+
+    async def sent_offer(
+        self, user_id: int, *, keys: tuple[str, ...], since: datetime, now: datetime
+    ) -> bool:
+        sent = exists().where(
+            Event.user_id == user_id,
+            Event.event_type == "course_message_sent",
+            Event.payload["key"].astext.in_(keys),
+            Event.created_at.between(since, now),
+        )
+        return bool(await self._session.scalar(select(sent)))
+
     async def candidates(self, now: datetime) -> list[int]:
         ids = await self._session.scalars(
             select(User.id)

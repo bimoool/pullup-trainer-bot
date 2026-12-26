@@ -520,6 +520,10 @@ export interface SubscriptionResponse {
   retained_access?: boolean;
   returning_member?: boolean;
   payment_pending?: boolean;
+  first_pass_eligible?: boolean;
+  can_apply_grant?: boolean;
+  sales_timezone?: string;
+  sales_messages_enabled?: boolean;
   course_seller?: string | null;
   course_offer_url?: string | null;
   course_privacy_url?: string | null;

@@ -131,3 +131,19 @@ def test_ambiguous_cancellation_must_not_release_order():
 def test_state_and_result_require_one_integer_value(from_xml, to_xml):
     with pytest.raises(RobokassaAPIError):
         _parse_operation_state(_op_state_xml().replace(from_xml, to_xml))
+
+
+@pytest.mark.parametrize("secondary", ["1", "990", "oops"])
+def test_new_orders_require_only_one_unambiguous_outsum(secondary):
+    body = _op_state_xml().replace(
+        "</State>",
+        f"<OutSum>{secondary}</OutSum></State><Info><OutSum>990.000000</OutSum></Info>",
+    )
+    with pytest.raises(RobokassaAPIError):
+        _parse_operation_state(body, expected_rub=990)
+
+
+def test_state_only_outsum_is_not_a_verified_merchant_amount():
+    body = _op_state_xml().replace("</State>", "<OutSum>990</OutSum></State>")
+    with pytest.raises(RobokassaAPIError):
+        _parse_operation_state(body, expected_rub=990)

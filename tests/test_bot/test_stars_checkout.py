@@ -76,6 +76,9 @@ async def test_only_explicit_stars_choice_creates_invoice(dispatcher, bot, sessi
     assert settings.course_seller in message.text
     assert settings.course_offer_url in message.text
     assert settings.course_privacy_url in message.text
+    assert "14 дней" in message.text
+    events = await EventRepository(session).list_for_user(user.id)
+    assert [e.payload for e in events if e.event_type == "course_payment_terms_sent"] == [{"channel": "bot"}]
 
 
 @pytest.mark.parametrize("button", ["pay_course", "pay_stars"])

@@ -6,19 +6,22 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.bot.timezones import format_timezone_label, resolve_timezone
 from app.config import settings
 from app.db.models import SubscriptionStatus, User
 from app.db.models_grant import GrantStatus
-from app.db.repositories.baselines import BaselineRepository
 from app.db.repositories.events import EventRepository
 from app.db.repositories.grants import GrantRepository
 from app.db.repositories.sales import SalesRepository
 from app.db.repositories.users import UserRepository
+from app.services.course_pass import CoursePassService
 from app.services.sales import (
     Action,
+    access_details,
     grant_available,
     local_date,
     payment_pending,
+    purchase_start,
     return_offer,
     return_start,
 )
@@ -27,13 +30,11 @@ from app.services.subscription import entitled
 router = Router()
 
 OFFER = (
-    "💪 <b>Месяц подтягиваний с Турникмэном</b>\n\n"
-    "30 дней тренировок. Один платёж без автопродления.\n\n"
-    "Две основные тренировки в неделю. Турникмэн подберёт подходы под твой уровень, "
-    "отмерит отдых и пересчитает нагрузку по результатам. "
+    "💪 <b>Первое подтягивание или ещё один чистый повтор?</b>\n\n"
+    "Две основные тренировки в неделю. Я покажу подходы и отмерю отдых. "
+    "Отмечай результат, и я подберу нагрузку на следующий раз. "
     "В зависимости от уровня понадобится резина или дополнительный вес.\n\n"
-    "Купи сейчас, а первый замер сделай в удобный день. "
-    "30 дней начнутся с замера или через 14 дней после покупки, что наступит раньше."
+    "Один платёж без автопродления. "
 )
 
 
@@ -65,7 +66,9 @@ async def _show(
     if not enabled:
         text += (
             "\n\nПо желанию могу присылать предложения, напоминания о замере и продлении. "
-            "До трёх сообщений в неделю. Отключить можно в /offers."
+            "До трёх сообщений за семь дней, с 10 до 20 часов. "
+            f"Часовой пояс — {format_timezone_label(resolve_timezone(user.timezone).key)}. "
+            "Отключить можно в /offers."
         )
     await message.answer(text, reply_markup=keyboard(actions, enabled=enabled))
     if Action.BUY in actions:
@@ -94,7 +97,8 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
     now = datetime.now(UTC)
     if await payment_pending(session, user.id, now=now):
         await message.answer(
-            "Есть незавершённый заказ. Если деньги списаны, не плати повторно. "
+            "Есть незавершённый заказ. Если закрыл окно до оплаты, вернись к тому же счёту. "
+            "Если деньги списаны, не плати повторно. "
             "Через 10 минут проверь доступ командой /start. Если доступ не появился, напиши /paysupport.",
             reply_markup=opt_out,
         )
@@ -105,15 +109,7 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
         if expires is None:
             await message.answer("Доступ уже открыт бессрочно.", reply_markup=opt_out)
         elif user.pending_days and user.activation_deadline_at:
-            deadline = user.activation_deadline_at
-            if deadline > now:
-                status = (
-                    "Доступ открыт. 30 дней начнутся с замера или автоматически "
-                    f"{local_date(user, deadline)}, что наступит раньше."
-                )
-            else:
-                status = f"Срок уже идёт. Доступ до {local_date(user, expires)}."
-            await _show(message, user, session, status, [Action.MEASURE])
+            await _show(message, user, session, access_details(user, now=now), [Action.MEASURE])
         else:
             actions = (
                 []
@@ -144,13 +140,8 @@ async def show_offers(message: Message, user: User, session: AsyncSession) -> No
             [Action.BUY],
         )
     else:
-        text = OFFER
-        if returning:
-            measured = (
-                user.onboarding_completed_at is not None
-                or (await BaselineRepository(session).get_latest_for_user(user.id)) is not None
-            )
-            text = return_offer(user, measured=measured)
+        first_pass = await CoursePassService(session).is_first_pass(user, now=now)
+        text = return_offer(user, first_pass=first_pass) if returning else OFFER + purchase_start(first_pass)
         actions = [Action.BUY]
         if grant is None and grant_available(user, now):
             actions.append(Action.GRANT)
