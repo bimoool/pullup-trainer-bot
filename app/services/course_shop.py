@@ -30,6 +30,7 @@ async def checkout(
     authenticated_at: datetime,
     now: datetime,
     action: str | None = None,
+    source: str | None = None,
 ) -> Quote:
     """Quote first. Under the same account lock, recheck terms before opening an order."""
     users = UserRepository(session)
@@ -66,6 +67,12 @@ async def checkout(
     if pending:
         kind = "resume-" + kind
         terms = "Есть открытый счёт. Если уже оплатил, повторно платить не нужно. " + terms
+    if action is None:
+        await EventRepository(session).create(
+            user_id=user.id,
+            event_type="course_shop_quote",
+            payload={"kind": kind, "source": source if source in ("video", "profile") else "direct"},
+        )
     if action != kind:
         return Quote(terms, kind)
     url = await RobokassaService(session, client).course_link(user.id, pending)

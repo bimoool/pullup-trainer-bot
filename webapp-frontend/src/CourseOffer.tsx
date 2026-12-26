@@ -51,7 +51,8 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
   const [phase, setPhase] = useState<Phase>("ready");
   const [message, setMessage] = useState("");
   const [refreshing, setRefreshing] = useState(false);
-  const firstPurchase = subscription.baseline_required && subscription.status !== "expired";
+  const firstPurchase = subscription.first_pass_eligible ??
+    (subscription.baseline_required && subscription.status !== "expired");
   const returning = subscription.returning_member && subscription.can_purchase;
   const granted = hasCourse(subscription);
   const busy = refreshing || phase === "invoice" || phase === "checking";
@@ -93,18 +94,30 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
   async function pay() {
     setMessage("");
     setPhase("invoice");
+    let paymentUrl: string;
     try {
-      const result = await createStarsInvoice(initDataRaw);
-      const status = await openStarsInvoice(result.payment_url);
+      paymentUrl = (await createStarsInvoice(initDataRaw)).payment_url;
+    } catch {
+      setMessage("Не удалось создать счёт. Проверь доступ или перейди в чат с ботом.");
+      setPhase("ready");
+      return;
+    }
+    try {
+      const status = await openStarsInvoice(paymentUrl);
       if (status === "paid" || status === "pending") {
         setPhase("checking");
         return;
       }
-      setMessage(status === "cancelled" ? "Счёт закрыт." : "Telegram не подтвердил оплату. Проверь историю Stars.");
+      if (status === "cancelled") {
+        setMessage("Счёт закрыт.");
+        setPhase("ready");
+        return;
+      }
+      setMessage("Telegram не подтвердил оплату. Проверь историю Stars.");
     } catch {
-      setMessage("Не удалось открыть счёт. Проверь доступ или перейди в чат с ботом.");
+      setMessage("Не удалось узнать результат оплаты. Проверь историю Stars или напиши в поддержку.");
     }
-    setPhase("ready");
+    setPhase("pending");
   }
 
   async function refresh() {
@@ -143,10 +156,10 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
         ) : (
           <>
             {firstPurchase && !subscription.payment_pending && (
-              <p>Два занятия в неделю на силу и выносливость. Ты отмечаешь подходы, а Турникмэн подбирает нагрузку на следующую тренировку.</p>
+              <p>Первое подтягивание или ещё один чистый повтор? Два занятия в неделю. Отмечай подходы, а Турникмэн подберёт нагрузку на следующий раз. Можно начать с резиной.</p>
             )}
             {returning && !firstPurchase && (
-              <p>Возвращайся к тренировкам. Твоя история сохранена. Разовый платёж поддержит работу бота и поможет закрепить решение вернуться на турник.</p>
+              <p>Твоя история сохранена. Не нужно сразу повторять рекорд. Начни с посильного подхода и отмечай, как возвращается сила.</p>
             )}
             {subscription.payment_pending ? (
               <p>Есть незавершённый заказ. Если деньги списаны, не плати повторно. Проверь доступ через 10 минут. Если он не появился, напиши в поддержку.</p>
@@ -161,7 +174,7 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
                     : subscription.baseline_required
                       ? "Срок начнётся сразу после оплаты. Для первой тренировки нужен замер."
                       : "Доступ откроется сразу после оплаты."}</p>
-                <p className="hint">Один платёж. Продление вручную на 30 дней.</p>
+                <p className="hint">Один платёж без автопродления. Продление вручную на 30 дней.</p>
                 {!methodsOpen && (
                   <button type="button" className="vs-secondary" onClick={() => setMethodsOpen(true)}>
                     Условия оплаты
@@ -198,6 +211,18 @@ export function CourseOffer({ initDataRaw, initial, onAccess }: Props) {
       </div>
       {botUrl ? (
         <>
+          {subscription.can_apply_grant && subscription.can_purchase && !granted &&
+            !subscription.payment_pending && phase === "ready" && !busy && (
+            <button type="button" className="vs-plain" onClick={() => openBot(botUrl + "?start=grant")}>
+              Подать заявку на грант
+            </button>
+          )}
+          {subscription.sales_timezone && (
+            <p className="hint">
+              Предложения и напоминания {subscription.sales_messages_enabled ? "включены" : "выключены"}.
+              {" "}До трёх за семь дней с 10 до 20 часов. Часовой пояс — {subscription.sales_timezone}.
+            </p>
+          )}
           <button type="button" className="vs-plain" onClick={() => openBot(botUrl + "?start=offers")}>
             Настроить сообщения в боте
           </button>

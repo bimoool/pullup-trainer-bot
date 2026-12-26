@@ -604,6 +604,10 @@ class SubscriptionResponse(BaseModel):
     retained_access: bool = False
     returning_member: bool = False
     payment_pending: bool = False
+    first_pass_eligible: bool = False
+    can_apply_grant: bool = False
+    sales_timezone: str | None = None
+    sales_messages_enabled: bool = False
     course_seller: str | None = None
     course_offer_url: str | None = None
     course_privacy_url: str | None = None

@@ -21,11 +21,13 @@ from app.bot.keyboards import cancel_keyboard, payment_link_keyboard
 from app.bot.states import FeedbackStates
 from app.config import settings
 from app.db.models import User
+from app.db.repositories.events import EventRepository
 from app.db.repositories.users import UserRepository
 from app.domain.constants import COURSE_PRICE_XTR, SUBSCRIPTION_DAYS
 from app.services.course_pass import CoursePassService
-from app.services.sales import payment_pending
+from app.services.sales import access_details, payment_pending, purchase_start
 from app.services.stars import (
+    COURSE_PAYLOAD_PREFIX,
     STARS_PRICE,
     SUBSCRIPTION_PAYLOAD_PREFIX,
     InvalidStarsReceipt,
@@ -68,24 +70,33 @@ async def create_course_invoice(bot: Bot, user: User, session: AsyncSession) -> 
 
 @router.callback_query(F.data == "course_methods", F.message.chat.type == "private")
 async def course_methods(callback: CallbackQuery, session: AsyncSession) -> None:
+    now = datetime.now(UTC)
     user = await UserRepository(session).get_by_telegram_id(callback.from_user.id)
     if (
         user is None or callback.message.chat.id != user.telegram_id
         or not settings.course_sales_allowed(user.telegram_id) or not user.paid_course
-        or not StarsService.can_purchase(user, now=datetime.now(UTC))
+        or not StarsService.can_purchase(user, now=now)
     ):
         await callback.answer("Проверь свой доступ через /start.", show_alert=True)
         return
-    if await payment_pending(session, user.id, now=datetime.now(UTC)):
+    if await payment_pending(session, user.id, now=now):
         await callback.answer("Платёж ещё проверяется. Повторно платить не нужно.", show_alert=True)
         return
+    timing = (
+        "Новые дни добавятся к текущему сроку доступа."
+        if CoursePassService.has_access_or_reserved(user, now=now)
+        else purchase_start(await CoursePassService(session).is_first_pass(user, now=now))
+    )
     button = InlineKeyboardButton(text=f"Оплатить {COURSE_PRICE_XTR} ⭐", callback_data="pay_course")
     await callback.message.answer(
-        f"В Telegram можно оплатить 30 дней за {COURSE_PRICE_XTR} Stars. Без автопродления.\n"
+        f"В Telegram можно оплатить 30 дней за {COURSE_PRICE_XTR} Stars. Без автопродления. {timing}\n"
         f"Продавец — {escape(settings.course_seller)}.\n"
         f'<a href="{settings.course_offer_url}">Оферта и возврат</a> · '
         f'<a href="{settings.course_privacy_url}">Обработка данных</a>',
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
+    )
+    await EventRepository(session).create(
+        user_id=user.id, event_type="course_payment_terms_sent", payload={"channel": "bot"}
     )
     await callback.answer()
 
@@ -186,19 +197,16 @@ async def handle_successful_payment(message: Message, session: AsyncSession) -> 
         return
     confirmation = texts.STARS_PAYMENT_CONFIRMED
     markup = None
-    if user.pending_days > 0 and user.activation_deadline_at is not None:
-        deadline = user.activation_deadline_at.astimezone(UTC).strftime("%d.%m.%Y %H:%M UTC")
-        confirmation = (
-            f"Оплата прошла. У тебя {user.pending_days} дней тренировок. "
-            f"Сделай первый замер, когда будешь готов. Срок начнётся с замера или {deadline}."
-        )
-        if user.activation_deadline_at <= datetime.now(UTC):
-            confirmation = "Оплата прошла. Срок уже идёт. Сделай замер, чтобы получить первую тренировку."
-        markup = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(text="Начать замер", callback_data="course_measure")]
-            ]
-        )
+    if payment.invoice_payload.startswith(COURSE_PAYLOAD_PREFIX):
+        confirmation = f"Оплата прошла. {access_details(user, now=datetime.now(UTC))}"
+        if user.pending_days:
+            markup = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text="Начать замер", callback_data="course_measure")]
+                ]
+            )
+        else:
+            confirmation += " Открыть курс — /start."
     try:
         await message.answer(confirmation, reply_markup=markup)
     except (TelegramAPIError, TimeoutError) as error:

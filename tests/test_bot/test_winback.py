@@ -87,7 +87,7 @@ async def test_retained_never_sells_or_accepts_old_opt_in(bot, dispatcher, sessi
 
 
 @pytest.mark.parametrize("cohort", ["unstarted", "returning"])
-@pytest.mark.parametrize("history", [None, "baseline", "onboarded"])
+@pytest.mark.parametrize("history", [None, "baseline", "onboarded", "expired"])
 async def test_personal_offer_and_history(bot, dispatcher, session, former, cohort, history):
     now = datetime.now(UTC)
     former.return_offer_at = now - DAY
@@ -95,6 +95,9 @@ async def test_personal_offer_and_history(bot, dispatcher, session, former, coho
     former.sales_consent_at = None
     if history == "baseline":
         await BaselineRepository(session).create(user_id=former.id, performed_at=now - DAY, reps=2)
+    elif history == "expired":
+        former.subscription_status = SubscriptionStatus.EXPIRED
+        former.subscription_expires_at = now - 2 * DAY
     elif history == "onboarded":
         former.onboarding_completed_at = now - DAY
     offer = await offers(bot, dispatcher, session, former)
@@ -103,9 +106,8 @@ async def test_personal_offer_and_history(bot, dispatcher, session, former, coho
     assert expected in offer.text
     assert "⭐" not in offer.text and "₽" not in offer.text
     assert "30 дней" in offer.text and "без автопродления" in offer.text
-    assert "14 дней" not in offer.text
+    assert ("14 дней" in offer.text) == (history is None)
     assert ("сразу после оплаты" in offer.text) == (history is not None)
-    assert ("в счёте до оплаты" in offer.text) == (history is None)
     assert scheduled_notice(former, now) is None
 
 

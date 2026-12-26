@@ -152,6 +152,10 @@ def _parse_operation_state(xml_text: str, *, expected_rub: int | None = None) ->
         if expected_rub is not None:
             info = _child(root, "Info")
             amount = _child(info, "OutSum") if info is not None else None
+            # Require exactly one merchant amount, in Info. Never settle a
+            # second (possibly conflicting) OutSum elsewhere in the response.
+            if sum(_local_tag(node) == "OutSum" for node in root.iter()) != 1:
+                raise RobokassaAPIError(-1, "Missing or ambiguous payment amount")
             # Decimal accepts exponents and digit separators. Require one plain decimal.
             value = (amount.text or "").strip() if amount is not None and len(amount) == 0 else ""
             if not re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", value):

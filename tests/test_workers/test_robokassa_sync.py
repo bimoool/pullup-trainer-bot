@@ -126,3 +126,5 @@ async def test_amount_mismatch_stays_pending_until_verified_once_while_sales_pau
     assert period.payment_reference == str(order.id)
     assert period.ends_at - period.started_at == timedelta(days=30)
     bot.send_message.assert_awaited_once()
+    confirmation = bot.send_message.await_args.args[1]
+    assert "начнётся с замера" in confirmation and "UTC+" in confirmation

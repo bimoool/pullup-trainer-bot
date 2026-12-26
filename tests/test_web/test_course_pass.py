@@ -172,3 +172,26 @@ async def test_repurchase_after_unmeasured_expiry_starts_immediately(session, pa
     first, second = await SubscriptionRepository(session).list_for_user(paid_user.id)
     assert first.ends_at == NOW + 44 * DAY
     assert (second.started_at, second.ends_at) == (repurchase, repurchase + 30 * DAY)
+
+
+async def test_offer_uses_actual_history_and_manual_grant_eligibility(session, paid_user, monkeypatch):
+    from app.db.repositories.grants import GrantRepository
+    from tests.test_web.test_subscription import _get_subscription
+
+    monkeypatch.setattr(settings, "admin_ids", "19202")
+    paid_user.timezone = "Asia/Yekaterinburg"
+    paid_user.created_at = datetime.now(UTC) - 7 * DAY
+    await session.commit()
+    quote = await _get_subscription(session, paid_user.telegram_id)
+    assert quote["can_apply_grant"] and quote["first_pass_eligible"]
+    assert not quote["sales_messages_enabled"] and "Екатеринбург" in quote["sales_timezone"]
+    await GrantRepository(session).submit(paid_user.id, "Хочу тренироваться")
+    await session.commit()
+    assert not (await _get_subscription(session, paid_user.telegram_id))["can_apply_grant"]
+    await CoursePassService(session).grant(
+        paid_user.id, now=datetime.now(UTC) - 60 * DAY, source=SubscriptionSource.ADMIN_GRANT
+    )
+    await session.commit()
+    quote = await _get_subscription(session, paid_user.telegram_id)
+    assert quote["baseline_required"] and not quote["first_pass_eligible"]
+    assert "14 дней" not in quote["pricing_text_html"]

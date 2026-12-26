@@ -216,7 +216,7 @@ async def test_rate_limit_records_outcome_stops_batch_and_preserves_claim(
     async def limited(chat_id, text, **kwargs):
         calls.append(chat_id)
         raise TelegramRetryAfter(
-            method=SendMessage(chat_id=chat_id, text=text), message="private detail", retry_after=1
+            method=SendMessage(chat_id=chat_id, text=text), message="private detail", retry_after=3600
         )
 
     with monkeypatch.context() as patch:
@@ -225,6 +225,9 @@ async def test_rate_limit_records_outcome_stops_batch_and_preserves_claim(
     await session.refresh(lead)
     await session.refresh(second)
     assert calls == [lead.telegram_id]
+    until = START + timedelta(days=1, hours=1)
+    await send_sales_messages(bot, session=session, now=until - timedelta(seconds=1))
+    assert not messages(bot)
     await tick(bot, session, 1, 1)
     await tick(bot, session, 2)  # The 24-hour limit alone no longer prevents a replay.
     assert [m.chat_id for m in messages(bot)] == [second.telegram_id]
@@ -232,7 +235,7 @@ async def test_rate_limit_records_outcome_stops_batch_and_preserves_claim(
     assert sorted(
         (e.event_type, e.payload) for e in records if e.event_type.startswith("course_message_")
     ) == [
-        ("course_message_rate_limited", {"key": "strength"}),
+        ("course_message_rate_limited", {"key": "strength", "retry_until": until.timestamp()}),
         ("course_message_reserved", {"key": "strength"}),
     ]
     assert lead.sales_consent_at == START
@@ -486,3 +489,41 @@ async def test_only_same_account_and_invoice_release_stars_sales_pause(session, 
         user_id=lead.id, event_type="course_invoice_paid", payload={"invoice_id": 41}
     )
     assert not await payment_pending(session, lead.id, now=datetime.now(UTC))
+
+
+@pytest.mark.parametrize("returning", [False, True])
+@pytest.mark.parametrize("previous", ["none", "old_consent", "unconfirmed"])
+async def test_grant_requires_a_sent_offer_in_current_sequence(bot, session, lead, returning, previous):
+    if returning:
+        lead.course_cohort = "returning"
+        lead.return_offer_at = START
+    if previous != "none":
+        event = await EventRepository(session).create(
+            user_id=lead.id,
+            event_type="course_message_sent" if previous == "old_consent" else "course_message_unconfirmed",
+            payload={"key": "winback_returning_1" if returning else "strength"},
+        )
+        event.created_at = START + timedelta(days=-1 if previous == "old_consent" else 1)
+    await session.commit()
+    await tick(bot, session, 6)
+    assert not messages(bot)
+    assert not lead.sales_last_sent_at
+
+
+async def test_new_pause_between_selection_and_handoff_skips_claim(bot, session, lead, monkeypatch):
+    second = await UserRepository(session).create(telegram_id=998)
+    second.created_at = START
+    second.sales_consent_at = START
+    second.paid_course = True
+    await session.commit()
+    checks = iter([False, True, True])
+
+    async def paused(self, now):
+        return next(checks)
+
+    monkeypatch.setattr(SalesRepository, "rate_limited", paused)
+    await tick(bot, session, 1)
+    assert not messages(bot)
+    events = await EventRepository(session).list_for_user(lead.id)
+    assert {e.event_type for e in events} >= {"course_message_reserved", "course_message_skipped"}
+    assert second.sales_last_sent_at is None
