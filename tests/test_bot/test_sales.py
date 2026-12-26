@@ -2,7 +2,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError
+from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
 from aiogram.methods import EditMessageReplyMarkup, SendMessage
 from aiogram.types import Chat, Message, Update
 from aiogram.types import User as TgUser
@@ -14,6 +14,7 @@ from app.db.models import SubscriptionStatus
 from app.db.models_grant import GrantStatus
 from app.db.repositories.events import EventRepository
 from app.db.repositories.grants import GrantRepository
+from app.db.repositories.sales import SalesRepository
 from app.db.repositories.users import UserRepository
 from app.domain.constants import COURSE_PRICE_XTR
 from app.workers.sales import register, send_sales_messages
@@ -200,6 +201,60 @@ async def test_start_offers_immediate_purchase_and_changes_keyboard(bot, dispatc
     await dispatcher.feed_update(bot, change, session=session)
     update = next(m for m in bot.session.sent_methods if isinstance(m, EditMessageReplyMarkup))
     assert callbacks(update) == ["course_methods", "sales_off"]
+
+
+async def test_rate_limit_records_outcome_stops_batch_and_preserves_claim(
+    bot, session, lead, monkeypatch
+):
+    second = await UserRepository(session).create(telegram_id=999)
+    second.created_at = START
+    second.paid_course = True
+    second.sales_consent_at = START
+    await session.commit()
+    calls = []
+
+    async def limited(chat_id, text, **kwargs):
+        calls.append(chat_id)
+        raise TelegramRetryAfter(
+            method=SendMessage(chat_id=chat_id, text=text), message="private detail", retry_after=1
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bot, "send_message", limited)
+        await tick(bot, session, 1)
+    await session.refresh(lead)
+    await session.refresh(second)
+    assert calls == [lead.telegram_id]
+    await tick(bot, session, 1, 1)
+    await tick(bot, session, 2)  # The 24-hour limit alone no longer prevents a replay.
+    assert [m.chat_id for m in messages(bot)] == [second.telegram_id]
+    records = await EventRepository(session).list_for_user(lead.id)
+    assert sorted(
+        (e.event_type, e.payload) for e in records if e.event_type.startswith("course_message_")
+    ) == [
+        ("course_message_rate_limited", {"key": "strength"}),
+        ("course_message_reserved", {"key": "strength"}),
+    ]
+    assert lead.sales_consent_at == START
+
+
+async def test_recheck_after_reservation_records_skip_without_delivery(
+    bot, session, lead, monkeypatch
+):
+    checks = iter([False, True])
+
+    async def blocked(*args, **kwargs):
+        return next(checks)
+
+    monkeypatch.setattr(SalesRepository, "blocked", blocked)
+    await tick(bot, session, 1)
+    await tick(bot, session, 1, 1)
+    assert not messages(bot)
+    records = await EventRepository(session).list_for_user(lead.id)
+    assert sorted(e.event_type for e in records if e.event_type.startswith("course_message_")) == [
+        "course_message_reserved",
+        "course_message_skipped",
+    ]
 
 
 async def test_failure_does_not_stop_next_recipient(bot, session, lead, monkeypatch):
