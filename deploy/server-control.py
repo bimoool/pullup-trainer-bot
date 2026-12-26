@@ -385,7 +385,7 @@ def resources():
     return int(mem["MemAvailable"].split()[0]) // 1024, shutil.disk_usage(REPO).free // 1048576
 
 
-def project_memory_mib(project):
+def project_memory_mib(project, scopes):
     """Best-effort working sets for this Compose project only. Never sample all of Docker."""
     try:
         rows = (
@@ -429,6 +429,7 @@ def project_memory_mib(project):
             .decode()
             .splitlines()
         )
+        remaining = services.copy()
         usage = {}
         for row in rows:
             match = re.fullmatch(
@@ -436,14 +437,19 @@ def project_memory_mib(project):
                 r" / [1-9][0-9]*(?:[.][0-9]+)?(?:B|KiB|MiB|GiB|TiB)",
                 row,
             )
-            if not match or match[1] not in services:
+            if not match or match[1] not in remaining:
                 return None
             multiplier = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4}
             mib = int(Decimal(match[2]) * multiplier[match[3]] / 1048576)
             if mib > 2**31 - 1:
                 return None
-            usage[services.pop(match[1])] = mib
-        return None if services else usage
+            usage[remaining.pop(match[1])] = mib
+        if remaining:
+            return None
+        prefix = "production" if project == "pullup-trainer-bot" else "staging"
+        for cid, name in services.items():
+            scopes[cid] = "unknown" if cid in scopes else f"{prefix}.{name}"
+        return usage
     except (OSError, Refused, UnicodeError):
         return None
 
@@ -466,10 +472,55 @@ def proc_field(fd, name):
         return f.read(4096)
 
 
-def process_memory():
+def memory_scope(raw, scopes):
+    """Use the memory controller's hierarchy, never a partial ID or a process label."""
+    if len(raw) >= 4096 or not raw.endswith(b"\n"):
+        return "unknown"
+    legacy, unified = [], []
+    for line in raw[:-1].split(b"\n"):
+        parts = line.split(b":", 2)
+        if len(parts) != 3 or not parts[0].isdigit():
+            return "unknown"
+        hierarchy, controllers, path = parts
+        if not path.startswith(b"/") or any(p in (b".", b"..") for p in path.split(b"/")):
+            return "unknown"
+        if hierarchy == b"0" and not controllers:
+            unified.append(path)
+        elif hierarchy != b"0" and b"memory" in controllers.split(b","):
+            legacy.append(path)
+    paths = legacy or unified
+    if len(paths) != 1 or len(unified) > 1:
+        return "unknown"
+    path = paths[0]
+    container = re.fullmatch(
+        rb"/(?:system\.slice/docker-([0-9a-f]{64})\.scope|docker/([0-9a-f]{64}))(?:/[^/]+)*", path
+    )
+    if container:
+        cid = (container[1] or container[2]).decode("ascii")
+        return scopes.get(cid, "unmapped_container")
+    if path in (b"/system.slice/docker.service", b"/system.slice/containerd.service"):
+        return "docker_engine"
+    if path.startswith(b"/system.slice/docker-"):
+        return "unknown"
+    if path.startswith(b"/system.slice/"):
+        return "other_system"
+    if path.startswith(b"/user.slice/"):
+        return "user_slice"
+    return "unknown"
+
+
+def memory_pairs(totals):
+    return {
+        group: {"pss_mib": ram // 1024, "swap_pss_mib": swap // 1024}
+        for group, (ram, swap) in totals.items()
+    }
+
+
+def process_memory(scopes=None):
     """Aggregate proportional resident and swapped pages, without double-counting shared RAM."""
     deadline = time.monotonic() + 2
     totals = {}
+    by_scope = {}
     skipped = scanned = 0
     complete = True
     for entry in PROC.iterdir():
@@ -485,6 +536,10 @@ def process_memory():
             try:
                 label = proc_field(fd, "comm").rstrip(b"\n").decode("ascii", errors="replace")
                 rollup = proc_field(fd, "smaps_rollup")
+                try:
+                    scope = memory_scope(proc_field(fd, "cgroup"), scopes or {})
+                except OSError:
+                    scope = "unknown"
             finally:
                 os.close(fd)
             fields = dict(re.findall(rb"^(Pss|SwapPss):[ ]+([0-9]{1,13}) kB$", rollup, re.MULTILINE))
@@ -493,16 +548,15 @@ def process_memory():
             skipped += 1
             continue
         group = next((k for k, labels in MEMORY_GROUPS.items() if label in labels), "other")
-        amounts = totals.setdefault(group, [0, 0])
-        amounts[0] += ram
-        amounts[1] += swap
+        for table in (totals, by_scope.setdefault(scope, {})):
+            amounts = table.setdefault(group, [0, 0])
+            amounts[0] += ram
+            amounts[1] += swap
     return {
         "complete_scan": complete,
         "unreadable": skipped,
-        "groups": {
-            group: {"pss_mib": ram // 1024, "swap_pss_mib": swap // 1024}
-            for group, (ram, swap) in totals.items()
-        },
+        "groups": memory_pairs(totals),
+        "by_scope": {scope: memory_pairs(table) for scope, table in by_scope.items()},
     }
 
 
@@ -511,23 +565,51 @@ def swap_counters():
     return int(values["pswpin"]), int(values["pswpout"])
 
 
-def host_memory():
+def pressure_sample():
+    """Optional Linux PSI totals in microseconds and available memory at this instant."""
+    try:
+        available = re.search(r"^MemAvailable: +([0-9]{1,13}) kB$", (PROC / "meminfo").read_text(), re.MULTILINE)
+        if available and int(available[1]) // 1024 < 2**31:
+            mib = int(available[1]) // 1024
+        else:
+            return None
+    except (OSError, UnicodeError):
+        return None
+    try:
+        psi = (PROC / "pressure/memory").read_text()
+        totals = dict(re.findall(r"^(some|full) .* total=([0-9]{1,20})$", psi, re.MULTILINE))
+        return mib, (int(totals["some"]), int(totals["full"]))
+    except (OSError, KeyError, UnicodeError):
+        return mib, None
+
+
+def host_memory(scopes=None):
     try:
         fields = dict(re.findall(
             r"^(AnonPages|Cached|Shmem|SReclaimable|SUnreclaim|Dirty|PageTables|KernelStack): +([0-9]{1,13}) kB$",
             (PROC / "meminfo").read_text(), re.MULTILINE,
         ))
-        result = process_memory()
+        result = process_memory(scopes)
         result["kernel_mib"] = {name: int(value) // 1024 for name, value in fields.items()}
     except (OSError, UnicodeError):
         return None
     result["swap_activity"] = None
+    result["pressure"] = None
     try:
         before = swap_counters()
+        first = pressure_sample()
         start = time.monotonic()
         time.sleep(2)
+        last = pressure_sample()
         after = swap_counters()
         elapsed = int((time.monotonic() - start) * 1000)
+        if first and last and 0 < elapsed < 2**31:
+            pressure = {"available_start_mib": first[0], "available_end_mib": last[0], "elapsed_ms": elapsed}
+            if first[1] and last[1]:
+                some, full = (b - a for a, b in zip(first[1], last[1]))
+                if 0 <= full <= some < 2**31:
+                    pressure.update(some_us=some, full_us=full)
+            result["pressure"] = pressure
         incoming, outgoing = (b - a for a, b in zip(before, after))
         if 0 <= incoming < 2**31 and 0 <= outgoing < 2**31 and 0 < elapsed < 2**31:
             result["swap_activity"] = {
@@ -556,12 +638,15 @@ def memory_snapshot():
             swap_used = swap // 1024
     except (OSError, KeyError, UnicodeError):
         pass
+    scopes = {}
+    production = project_memory_mib("pullup-trainer-bot", scopes)
+    staging = project_memory_mib("pullup-staging", scopes)
     return {
-        "host": host_memory(),
+        "host": host_memory(scopes),
         "total_mib": total,
         "swap_used_mib": swap_used,
-        "production_mib": project_memory_mib("pullup-trainer-bot"),
-        "staging_mib": project_memory_mib("pullup-staging"),
+        "production_mib": production,
+        "staging_mib": staging,
     }
 
 

@@ -128,7 +128,8 @@ def safe_receipt(raw, sha, operation):
         if host is not None:
             require(
                 isinstance(host, dict)
-                and set(host) == {"kernel_mib", "groups", "complete_scan", "unreadable", "swap_activity"}
+                and set(host) - {"by_scope", "pressure"}
+                == {"kernel_mib", "groups", "complete_scan", "unreadable", "swap_activity"}
                 and type(host["complete_scan"]) is bool
                 and mib(host["unreadable"]) and host["unreadable"] <= 4096,
                 "invalid host snapshot",
@@ -143,15 +144,40 @@ def safe_receipt(raw, sha, operation):
                 and all(mib(value) for value in kernel.values()),
                 "invalid kernel memory",
             )
+
+            def valid_groups(table):
+                return (
+                    isinstance(table, dict)
+                    and set(table) <= {"docker", "builder", "database", "python", "node", "proxy", "system", "other"}
+                    and all(
+                        isinstance(pair, dict) and set(pair) == {"pss_mib", "swap_pss_mib"}
+                        and all(mib(value) for value in pair.values())
+                        for pair in table.values()
+                    )
+                )
+
+            require(valid_groups(groups), "invalid process memory")
+            scopes = host.get("by_scope", {})
+            allowed = {"docker_engine", "user_slice", "other_system", "unmapped_container", "unknown"}
+            for project in ("production", "staging"):
+                usage = snapshot[project + "_mib"]
+                if isinstance(usage, dict):
+                    allowed.update(f"{project}.{service}" for service in usage)
             require(
-                isinstance(groups, dict)
-                and set(groups) <= {"docker", "builder", "database", "python", "node", "proxy", "system", "other"}
-                and all(
-                    isinstance(pair, dict) and set(pair) == {"pss_mib", "swap_pss_mib"}
-                    and all(mib(value) for value in pair.values())
-                    for pair in groups.values()
+                isinstance(scopes, dict) and set(scopes) <= allowed
+                and all(valid_groups(table) and table.keys() <= groups.keys() for table in scopes.values()),
+                "invalid memory scope",
+            )
+            pressure = host.get("pressure")
+            require(
+                pressure is None or (
+                    isinstance(pressure, dict)
+                    and set(pressure) - {"some_us", "full_us"} == {"available_start_mib", "available_end_mib", "elapsed_ms"}
+                    and all(mib(value) for value in pressure.values()) and pressure["elapsed_ms"] > 0
+                    and ("full_us" in pressure) == ("some_us" in pressure)
+                    and pressure.get("full_us", 0) <= pressure.get("some_us", 0)
                 ),
-                "invalid process memory",
+                "invalid memory pressure",
             )
             require(
                 swap is None or (

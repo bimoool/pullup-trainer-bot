@@ -157,6 +157,22 @@ or paths leave the host. A scan stops before the next process after two seconds
 or 4096 entries. Check `complete_scan` and `unreadable` (including exited
 processes and tasks without an address space) before interpreting totals.
 
+The optional `host.by_scope` table breaks the same process totals down by
+memory cgroup. Values for each category round down independently. Service
+attribution requires an exact container ID from a complete scoped Docker
+sample. The v1 memory hierarchy takes precedence on hybrid hosts. Labels
+such as `production.app` and `staging.web` are observations at sample time.
+The `docker_engine` bucket covers Docker and containerd system units.
+An `unmapped_container` might belong to a protected project whose Docker
+sample failed. Treat that bucket, `other_system`, `user_slice` and `unknown`
+as potentially essential. No container IDs or cgroup paths leave the host.
+
+The optional `host.pressure` records available memory at both ends of the
+swap interval. Where Linux exposes pressure stall information, `some_us`
+and `full_us` report microseconds when at least one or all non-idle tasks
+respectively stalled for memory. Missing counters do not imply zero stalls.
+These samples do not change the live recovery admission check.
+
 Kernel counters can overlap, especially cached and shared memory. Swap activity
 reports pages moved in and out over the sampled interval in milliseconds.
 A quiet interval with occupied swap alone cannot establish current pressure.

@@ -471,6 +471,77 @@ class MemoryTests(unittest.TestCase):
                     ),
                 )
 
+    def test_scopes_and_pressure_preserve_privacy_and_totals(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prod, stage, extra = (char * 64 for char in "abc")
+        for pid, path in enumerate([
+            f"0::/system.slice/docker-{prod}.scope/private",
+            f"1:memory:/docker/{stage}\n0::/system.slice/private.service",
+            f"0::/docker/{extra}", "0::/system.slice/docker.service",
+            "0::/system.slice/private.service", "0::/user.slice/private", None,
+        ], 1000):
+            entry = root / str(pid)
+            entry.mkdir()
+            (entry / "comm").write_text("python3\n")
+            (entry / "smaps_rollup").write_text("Pss: 2048 kB\nSwapPss: 3072 kB\n")
+            if path:
+                (entry / "cgroup").write_text(path + "\n")
+        (root / "vmstat").write_text("pswpin 1\npswpout 2\n")
+        (root / "pressure").mkdir()
+
+        def counters(available, some, full):
+            (root / "meminfo").write_text(f"MemAvailable: {available} kB\n")
+            (root / "pressure/memory").write_text(
+                f"some avg10=0.01 total={some}\nfull avg10=0.00 total={full}\n"
+            )
+
+        counters(4096, 100, 5)
+        with (
+            patch.object(t, "PROC", root),
+            patch.object(t.time, "sleep", side_effect=lambda _: counters(3072, 112, 6)),
+            patch.object(t.time, "monotonic", side_effect=[1] * 9 + [3]),
+            patch.object(t, "command", side_effect=[
+                f'{prod} "app"'.encode(), f"{prod} 1MiB / 2GiB".encode(),
+                f'{stage} "web"'.encode(), f"{stage} 2MiB / 2GiB".encode(),
+            ]),
+        ):
+            snapshot = t.memory_snapshot()
+        host = snapshot["host"]
+        self.assertEqual(host["pressure"], {
+            "available_start_mib": 4, "available_end_mib": 3, "some_us": 12, "full_us": 1, "elapsed_ms": 2000,
+        })
+        self.assertEqual(host["groups"]["python"], {"pss_mib": 14, "swap_pss_mib": 21})
+        self.assertEqual(host["by_scope"], {
+            scope: {"python": {"pss_mib": 2, "swap_pss_mib": 3}}
+            for scope in ("production.app", "staging.web", "unmapped_container", "other_system",
+                          "docker_engine", "user_slice", "unknown")
+        })
+        receipt = {"operation_id": "ops-10", "candidate": "c" * 40, "action": "readiness",
+                   "state": "VERIFIED", "facts": {"memory": snapshot}}
+        raw = json.dumps(receipt)
+        for marker in (prod, stage, extra, "private", "python3"):
+            self.assertNotIn(marker, raw)
+        self.assertEqual(c.safe_receipt(raw, "c" * 40, "ops-10"), receipt)
+        (root / "pressure/memory").unlink()
+        with patch.object(t, "PROC", root):
+            self.assertEqual(t.pressure_sample(), (3, None))
+
+    def test_ambiguous_scopes_are_never_mapped_to_a_service(self):
+        cid = "a" * 64
+        valid = f"0::/docker/{cid}\n".encode()
+        for bad in [
+            b"0::/system.slice/docker-abcdef.scope\n",
+            valid[:-1], valid * 2, b"0::/\n", b"0::/docker/" + b"a" * 12 + b"\n",
+            valid[:-1] + b"/../private\n", valid[:-1] + b"/" * 4096 + b"\n",
+            b"2:cpu:/docker/" + cid.encode() + b"\n",
+        ]:
+            with self.subTest(bad=bad[:12]):
+                self.assertEqual(t.memory_scope(bad, {cid: "production.app"}), "unknown")
+        scopes = {}
+        with patch.object(t, "command", side_effect=[f'{cid} "app"'.encode(), b""]):
+            self.assertIsNone(t.project_memory_mib("pullup-trainer-bot", scopes))
+        self.assertEqual(scopes, {})
+
     def test_synthetic_host_profile(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -491,6 +562,7 @@ class MemoryTests(unittest.TestCase):
                 host = t.host_memory()
             self.assertTrue(host["complete_scan"])
             self.assertEqual(host["unreadable"], 1)
+            self.assertIsNone(host["pressure"])
             self.assertEqual(host["kernel_mib"], {"Cached": 4})
             self.assertEqual(host["groups"]["python"], {"pss_mib": 3, "swap_pss_mib": 1})
             self.assertEqual(host["groups"]["builder"]["pss_mib"], 1)
@@ -529,6 +601,14 @@ class MemoryTests(unittest.TestCase):
             {"groups": {"docker": {"pss_mib": True, "swap_pss_mib": 1}}},
             {"kernel_mib": {"Cached": -1}}, {"kernel_mib": {"unknown": 3}},
             {"swap_activity": {"private": 1}}, {"complete_scan": 1}, {"unreadable": 4097},
+            {"by_scope": {"private": host["groups"]}},
+            {"by_scope": {"production.app": {"private": host["groups"]["docker"]}}},
+            {"by_scope": {"staging.app": host["groups"]}},
+            {"by_scope": {"unknown": {"docker": {"pss_mib": False, "swap_pss_mib": 1}}}},
+            {"pressure": {"private": 1}},
+            {"pressure": {"available_start_mib": 1, "available_end_mib": 1, "some_us": 5, "elapsed_ms": 2000}},
+            {"pressure": {"available_start_mib": 1, "available_end_mib": 1,
+                          "some_us": 5, "full_us": 6, "elapsed_ms": 2000}},
             {"command": "private"},
         ]:
             with self.subTest(bad=bad), self.assertRaises(c.Refused):
